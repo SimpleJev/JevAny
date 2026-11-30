@@ -31,7 +31,15 @@ def main():
         "suite_artifacts_verified",
     )
     for field in provenance_fields:
-        if any(report.get(field) != reports[0].get(field) for report in reports[1:]):
+        values = [report.get(field) for report in reports]
+        if field == "calibration":
+            # Recompute logit presence from the merged rows, including empty shards.
+            values = [
+                {key: item for key, item in value.items() if key != "logits_recorded"}
+                if isinstance(value, dict) else value
+                for value in values
+            ]
+        if any(value != values[0] for value in values[1:]):
             raise ValueError(f"shard provenance differs for {field}")
     rows, latencies, predictions = [], [], []
     for shard in shards:
@@ -54,6 +62,9 @@ def main():
         raise ValueError(f"shards do not exactly cover suite: missing={len(missing)}, extra={len(extra)}")
     rows.sort(key=lambda row: (row["id"], row["question"]))
     predictions.sort(key=lambda item: item["id"])
+    calibration = reports[0].get("calibration")
+    if isinstance(calibration, dict):
+        calibration = {**calibration, "logits_recorded": bool(rows) and all("logits" in row for row in rows)}
     report = summarize(rows)
     report.update(
         coverage={
@@ -64,7 +75,8 @@ def main():
             "rejected_records": sum(item["coverage"]["rejected_records"] for item in reports),
             "truncated_records": sum(item["coverage"]["truncated_records"] for item in reports),
         },
-        latency_ms={"median": float(np.median(latencies)), "p95": float(np.quantile(latencies, 0.95))},
+        latency_ms={"median": float(np.median(latencies)) if latencies else None,
+                    "p95": float(np.quantile(latencies, 0.95)) if latencies else None},
         suite=reports[0]["suite"], mode=reports[0]["mode"], shards=expected,
         suite_manifest_sha256=reports[0].get("suite_manifest_sha256"),
         split_sha256=reports[0].get("split_sha256"),
@@ -72,7 +84,7 @@ def main():
         base_loading=reports[0].get("base_loading"),
         load_options=reports[0].get("load_options"),
         ablation=reports[0].get("ablation"),
-        calibration=reports[0].get("calibration"),
+        calibration=calibration,
         media_files_verified=reports[0].get("media_files_verified"),
         suite_artifacts_verified=reports[0].get("suite_artifacts_verified"),
     )
