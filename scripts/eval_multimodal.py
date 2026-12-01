@@ -109,7 +109,8 @@ def main():
     parser.add_argument("--mode", choices=("full", "blank", "shuffled"), default="full")
     parser.add_argument("--blank-image")
     parser.add_argument("--blank-video")
-    parser.add_argument("--num-shards", type=int, default=1)
+    parser.add_argument("--num-shards", type=int, default=1,
+                        help="distribute whole source/group_id groups across this many shards")
     parser.add_argument("--shard-index", type=int, default=0)
     parser.add_argument("--device", default="cuda")
     args = parser.parse_args()
@@ -120,7 +121,13 @@ def main():
     media_files = verify_media(records)
     records = ablate(records, args.mode, args.blank_image, args.blank_video)
     provenance = ablation_provenance(records, args.mode, 17, args.blank_image, args.blank_video)
-    records = records[args.shard_index::args.num_shards]
+    # Keep related records together for contrastive and permutation metrics.
+    groups, shard = {}, []
+    for record in records:
+        group = (record["_meta"]["source"], record["_meta"]["group_id"])
+        if groups.setdefault(group, len(groups) % args.num_shards) == args.shard_index:
+            shard.append(record)
+    records = shard
     options = LoadOptions.from_env()
     predictor = LocalPredictor(args.run, args.device, options)
     report, _ = evaluate_records(records, predictor, args.out)

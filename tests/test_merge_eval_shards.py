@@ -27,8 +27,8 @@ class Predictor:
         }
 
 
-def make_shards(tmp_path, monkeypatch, count=2, indices=(0, 1, 2)):
-    records = [
+def make_records(count):
+    return [
         {
             "state": {"index": index},
             "media": [],
@@ -43,6 +43,10 @@ def make_shards(tmp_path, monkeypatch, count=2, indices=(0, 1, 2)):
         }
         for index in range(count)
     ]
+
+
+def make_shards(tmp_path, monkeypatch, count=2, indices=(0, 1, 2), *, records=None):
+    records = make_records(count) if records is None else records
     suite = tmp_path / "suite"
     suite.mkdir()
     split = suite / "development.jsonl"
@@ -94,6 +98,68 @@ def test_merge_matches_unsharded_evaluation(tmp_path, monkeypatch, capsys, count
     assert json.loads(capsys.readouterr().out) == {
         "records": count, "questions": count, "clean": expected["clean"],
     }
+
+
+@pytest.mark.parametrize("variant", ["permuted", "contrastive"])
+@pytest.mark.parametrize("num_shards", [1, 2, 4])
+def test_related_records_stay_together_and_merge_matches_unsharded(
+    tmp_path, monkeypatch, variant, num_shards,
+):
+    records = make_records(6)
+    # Interleave three groups so a row-based shard can separate each sibling.
+    for index, record in enumerate(records):
+        group = f"group-{index % 3}"
+        record["_meta"]["group_id"] = group
+        if variant == "permuted" and index >= 3:
+            record["_meta"].update(variant="permuted", parent_id=records[index - 3]["_meta"]["id"])
+            record["questions"]["q"]["criteria"] = {"b": "B", "a": "A"}
+            record["questions"]["q"]["label"] = records[index - 3]["questions"]["q"]["label"]
+        elif variant == "contrastive":
+            record["_meta"].update(pair_id=group, sibling="a" if index < 3 else "b")
+
+    root, records, run = make_shards(
+        tmp_path, monkeypatch, indices=tuple(range(num_shards)), records=records,
+    )
+    expected, rows = evaluate_records(records, Predictor(run), tmp_path / "unsharded")
+    output = tmp_path / "merged"
+    merge(root, output, monkeypatch)
+
+    report = read_json(output / "report.json")
+    assert {key: report[key] for key in expected} == expected
+    assert read_json(output / "rows.json") == rows
+    assert (output / "predictions.jsonl").read_text() == (
+        tmp_path / "unsharded" / "predictions.jsonl"
+    ).read_text()
+    membership = {}
+    for shard_index in range(num_shards):
+        shard_rows = read_json(root / f"shard-{shard_index:03d}" / "rows.json")
+        assert [row["id"] for row in shard_rows] == sorted(row["id"] for row in shard_rows)
+        for row in shard_rows:
+            assert membership.setdefault((row["source"], row["group"]), shard_index) == shard_index
+    assert len(membership) == 3
+
+
+def test_sharding_keeps_groups_from_different_sources_independent(tmp_path, monkeypatch):
+    records = make_records(4)
+    for index, record in enumerate(records):
+        record["_meta"].update(source=f"source-{index % 2}", group_id="shared-group-name")
+
+    root, _, _ = make_shards(tmp_path, monkeypatch, indices=(0, 1), records=records)
+
+    for shard_index in range(2):
+        rows = read_json(root / f"shard-{shard_index:03d}" / "rows.json")
+        assert [row["id"] for row in rows] == [
+            record["_meta"]["id"] for record in records
+            if record["_meta"]["source"] == f"source-{shard_index}"
+        ]
+
+
+def test_sharding_still_rejects_an_incomplete_contrastive_pair(tmp_path, monkeypatch):
+    records = make_records(1)
+    records[0]["_meta"].update(pair_id="missing-sibling", sibling="a")
+
+    with pytest.raises(ValueError, match="incomplete contrastive pair"):
+        make_shards(tmp_path, monkeypatch, indices=(0, 1), records=records)
 
 
 @pytest.mark.parametrize("field,value", [
