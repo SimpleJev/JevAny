@@ -16,7 +16,7 @@ def main():
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
     root, output = Path(args.root), Path(args.out)
-    if output.exists():
+    if output.exists() or output.is_symlink():
         raise FileExistsError(f"refusing to overwrite {output}")
     shards = sorted(path for path in root.glob("shard-*") if (path / "report.json").is_file())
     if not shards:

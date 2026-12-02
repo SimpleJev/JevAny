@@ -116,6 +116,9 @@ def main():
     args = parser.parse_args()
     if not 0 <= args.shard_index < args.num_shards:
         parser.error("shard-index must be in [0, num-shards)")
+    output = Path(args.out)
+    if output.exists() or output.is_symlink():
+        parser.error(f"--out already exists: {output}; choose a new output directory")
     suite_artifacts = verify_suite_artifacts(args.suite)
     records = load_split(args.suite, "development")
     media_files = verify_media(records)

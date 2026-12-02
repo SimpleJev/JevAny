@@ -75,6 +75,71 @@ def merge(root, output, monkeypatch):
     merge_eval_shards.main()
 
 
+@pytest.fixture(params=["directory", "file", "symlink", "dangling-symlink"])
+def occupied_output(tmp_path, request):
+    output = tmp_path / "occupied"
+    if request.param == "directory":
+        output.mkdir()
+        retained = output / "report.json"
+    elif request.param == "file":
+        retained = output
+    else:
+        target = tmp_path / "target"
+        output.symlink_to(target, target_is_directory=True)
+        if request.param == "symlink":
+            target.mkdir()
+        retained = target / "report.json"
+    if request.param != "dangling-symlink":
+        retained.write_text("existing result", encoding="utf-8")
+
+    yield output
+
+    if request.param in ("symlink", "dangling-symlink"):
+        assert output.is_symlink() and output.readlink() == target
+    if request.param == "dangling-symlink":
+        assert not target.exists()
+    else:
+        assert retained.read_text(encoding="utf-8") == "existing result"
+
+
+def test_evaluation_rejects_occupied_output_before_loading(
+    occupied_output, tmp_path, monkeypatch, capsys,
+):
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("suite or predictor was loaded for an occupied output path")
+
+    monkeypatch.setattr(eval_multimodal, "verify_suite_artifacts", forbidden)
+    monkeypatch.setattr(eval_multimodal, "load_split", forbidden)
+    monkeypatch.setattr(eval_multimodal, "LocalPredictor", forbidden)
+    monkeypatch.setattr(sys, "argv", [
+        "eval_multimodal.py", "--run", "unused-checkpoint",
+        "--suite", str(tmp_path / "unused-suite"), "--out", str(occupied_output),
+        "--device", "cpu",
+    ])
+
+    with pytest.raises(SystemExit) as stopped:
+        eval_multimodal.main()
+
+    assert stopped.value.code == 2
+    error = capsys.readouterr().err
+    assert "--out already exists" in error and str(occupied_output) in error
+
+
+def test_merge_rejects_occupied_output_before_reading_shards(
+    occupied_output, tmp_path, monkeypatch,
+):
+    root, _, _ = make_shards(tmp_path, monkeypatch)
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("shard data was loaded for an occupied output path")
+
+    monkeypatch.setattr(merge_eval_shards, "read_json", forbidden)
+    with pytest.raises(FileExistsError) as stopped:
+        merge(root, occupied_output, monkeypatch)
+
+    assert str(occupied_output) in str(stopped.value)
+
+
 @pytest.mark.parametrize("count,indices", [
     pytest.param(5, (0, 1), id="uneven-nonempty-shards"),
     pytest.param(2, (0, 1, 2), id="empty-last-shard"),
