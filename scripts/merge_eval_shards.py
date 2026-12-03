@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from jevany.benchmark import summarize
-from jevany.suite import load_split, read_json, write_json
+from jevany.suite import digest, load_split, read_json, write_json
 
 
 def main():
@@ -41,6 +41,14 @@ def main():
             ]
         if any(value != values[0] for value in values[1:]):
             raise ValueError(f"shard provenance differs for {field}")
+    suite = Path(reports[0]["suite"])
+    for filename, field in (
+        ("manifest.json", "suite_manifest_sha256"),
+        ("development.jsonl", "split_sha256"),
+    ):
+        path = suite / filename
+        if digest(path) != reports[0].get(field):
+            raise ValueError(f"suite checksum differs from shard provenance: {path}")
     rows, latencies, predictions = [], [], []
     for shard in shards:
         rows.extend(read_json(shard / "rows.json"))
@@ -54,7 +62,7 @@ def main():
         raise ValueError("duplicate prediction rows across shards")
     expected_keys = {
         (record["_meta"]["id"], question)
-        for record in load_split(reports[0]["suite"], "development")
+        for record in load_split(suite, "development")
         for question in record["questions"]
     }
     if set(keys) != expected_keys:

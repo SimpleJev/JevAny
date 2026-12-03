@@ -256,6 +256,48 @@ def test_merge_rejects_conflicting_provenance_even_on_empty_shards(
     assert not output.exists()
 
 
+@pytest.mark.parametrize("changed_file", ["development.jsonl", "manifest.json"])
+def test_merge_rejects_a_suite_changed_after_evaluation(tmp_path, monkeypatch, changed_file):
+    root, records, _ = make_shards(tmp_path, monkeypatch)
+    suite = tmp_path / "suite"
+    manifest_path = suite / "manifest.json"
+    manifest = read_json(manifest_path)
+    if changed_file == "development.jsonl":
+        # A rebuilt suite can keep every ID while changing the correct answers.
+        records[0]["questions"]["q"]["label"] = "a"
+        split = suite / changed_file
+        write_jsonl(split, records)
+        manifest["files"][split.name]["sha256"] = digest(split)
+    else:
+        manifest["holdout_sources"] = ["fixture"]
+    write_json(manifest_path, manifest)
+    output = tmp_path / "merged"
+
+    with pytest.raises(ValueError, match="suite checksum differs from shard provenance"):
+        merge(root, output, monkeypatch)
+
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("field,filename", [
+    ("suite_manifest_sha256", "manifest.json"),
+    ("split_sha256", "development.jsonl"),
+])
+def test_merge_rejects_shared_incorrect_suite_provenance(tmp_path, monkeypatch, field, filename):
+    root, _, _ = make_shards(tmp_path, monkeypatch)
+    for shard in root.iterdir():
+        path = shard / "report.json"
+        report = read_json(path)
+        report[field] = "0" * 64
+        write_json(path, report)
+    output = tmp_path / "merged"
+
+    with pytest.raises(ValueError, match=f"suite checksum differs from shard provenance:.*{filename}"):
+        merge(root, output, monkeypatch)
+
+    assert not output.exists()
+
+
 def test_merge_still_requires_all_shards_to_finish(tmp_path, monkeypatch):
     root, _, _ = make_shards(tmp_path, monkeypatch)
     path = root / "shard-002" / "report.json"
