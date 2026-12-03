@@ -119,6 +119,8 @@ def main():
     output = Path(args.out)
     if output.exists() or output.is_symlink():
         parser.error(f"--out already exists: {output}; choose a new output directory")
+    suite_manifest_sha256 = digest(Path(args.suite) / "manifest.json")
+    split_sha256 = digest(Path(args.suite) / "development.jsonl")
     suite_artifacts = verify_suite_artifacts(args.suite)
     records = load_split(args.suite, "development")
     media_files = verify_media(records)
@@ -137,8 +139,8 @@ def main():
     report.update(
         suite=str(args.suite), mode=args.mode,
         num_shards=args.num_shards, shard_index=args.shard_index,
-        suite_manifest_sha256=digest(Path(args.suite) / "manifest.json"),
-        split_sha256=digest(Path(args.suite) / "development.jsonl"),
+        suite_manifest_sha256=suite_manifest_sha256,
+        split_sha256=split_sha256,
         media_files_verified=media_files,
         suite_artifacts_verified=suite_artifacts,
         checkpoint={

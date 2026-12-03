@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from jevany.benchmark import evaluate_records
-from jevany.suite import digest, read_json, write_json, write_jsonl
+from jevany.suite import digest, read_json, read_jsonl, write_json, write_jsonl
 from scripts import eval_multimodal, merge_eval_shards
 
 
@@ -296,6 +296,43 @@ def test_merge_rejects_shared_incorrect_suite_provenance(tmp_path, monkeypatch, 
         merge(root, output, monkeypatch)
 
     assert not output.exists()
+
+
+@pytest.mark.parametrize("predictor_method", ["__init__", "__call__"], ids=["loading", "inference"])
+def test_evaluation_keeps_original_suite_provenance(tmp_path, monkeypatch, predictor_method):
+    suite = tmp_path / "suite"
+    manifest_path = suite / "manifest.json"
+    split = suite / "development.jsonl"
+    original_hashes = {}
+    original_method = getattr(Predictor, predictor_method)
+
+    def rebuild_suite(self, *args):
+        if not original_hashes:
+            original_hashes.update(
+                suite_manifest_sha256=digest(manifest_path),
+                split_sha256=digest(split),
+            )
+            records = read_jsonl(split)
+            records[0]["questions"]["q"]["label"] = "a"
+            write_jsonl(split, records)
+            manifest = read_json(manifest_path)
+            manifest["files"][split.name]["sha256"] = digest(split)
+            write_json(manifest_path, manifest)
+        return original_method(self, *args)
+
+    monkeypatch.setattr(Predictor, predictor_method, rebuild_suite)
+    root, _, _ = make_shards(tmp_path, monkeypatch, indices=(0,))
+    report = read_json(root / "shard-000" / "report.json")
+    # Predictions still use the old in-memory records after the suite is rebuilt.
+    assert read_json(root / "shard-000" / "rows.json")[0]["label"] == 1
+    assert read_jsonl(split)[0]["questions"]["q"]["label"] == "a"
+    output = tmp_path / "merged"
+
+    with pytest.raises(ValueError, match="suite checksum differs from shard provenance"):
+        merge(root, output, monkeypatch)
+
+    assert not output.exists()
+    assert {field: report[field] for field in original_hashes} == original_hashes
 
 
 def test_merge_still_requires_all_shards_to_finish(tmp_path, monkeypatch):
