@@ -168,9 +168,12 @@ def main():
     args = parser.parse_args()
     if args.num_shards < 1 or not 0 <= args.shard_index < args.num_shards:
         parser.error("require 0 <= shard-index < num-shards")
+    # Keep the admitted input identity even if the suite changes during model loading.
+    suite_hash = digest(args.suite / "manifest.json")
     suite = read_json(args.suite / "manifest.json")
     path = args.suite / suite["requests"]["path"]
-    if digest(path) != suite["requests"]["sha256"]:
+    queue_hash = digest(path)
+    if queue_hash != suite["requests"]["sha256"]:
         raise ValueError("inference queue checksum mismatch")
     model = next((m for m in suite["models"] if m["id"] == args.model), None)
     if model is None:
@@ -181,8 +184,8 @@ def main():
     requests = read_jsonl(path)[args.shard_index::args.num_shards]
     predictor = DecisionPredictor(model["backend"], model["checkpoint"], args.device, args.dtype)
     provenance = {
-        "model": model, "suite_manifest_sha256": digest(args.suite / "manifest.json"),
-        "request_queue_sha256": digest(path), "sources": suite["sources"],
+        "model": model, "suite_manifest_sha256": suite_hash,
+        "request_queue_sha256": queue_hash, "sources": suite["sources"],
         "num_shards": args.num_shards, "shard_index": args.shard_index,
         "runtime": predictor.provenance,
     }

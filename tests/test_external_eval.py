@@ -1,15 +1,18 @@
 """Protocol and recovery checks without model weights, accounts, or network."""
 import json
+import sys
 
 import pytest
 
+from jevany import external_eval
 from jevany.external_eval import load_completed, run_requests
+from jevany.suite import digest, read_json, write_json, write_jsonl
 from scripts.build_external_eval import (
     PUBLIC_CONTEXT, SHORT_CONTEXT, build, jevbench_record, request_key, validate_file,
 )
 from scripts.replay_external_context import load_encoder, replay_entry
 from scripts.report_external_eval import (
-    jevbench_reference, reference_reports, score_panel, typesafe_metrics, write_tables,
+    collect_predictions, jevbench_reference, reference_reports, score_panel, typesafe_metrics, write_tables,
 )
 
 
@@ -21,6 +24,130 @@ def task(kind="noul", expected="yes"):
         "labels": ["0", "1"] if kind == "score" else ["no", "yes"],
         "expected": expected, "split": "public", "provenance": {},
     }
+
+
+@pytest.fixture
+def external_suite(tmp_path):
+    suite = tmp_path / "suite"
+    suite.mkdir()
+    queue = suite / "requests.jsonl"
+    write_jsonl(queue, [
+        {"key": key, "request": {
+            "state": key, "questions": {"q": {"type": "noul", "instructions": "yes?"}},
+        }, "context": PUBLIC_CONTEXT}
+        for key in ("a", "b", "c")
+    ])
+    write_json(suite / "manifest.json", {
+        "models": [{"id": "fixture", "backend": "jevany", "checkpoint": "unused"}],
+        "requests": {"path": queue.name, "sha256": digest(queue)},
+        "sources": {"revision": "original"},
+    })
+    return suite
+
+
+@pytest.mark.parametrize("stage", ["loading", "inference"])
+def test_cli_keeps_original_suite_provenance(external_suite, tmp_path, monkeypatch, stage):
+    suite = external_suite
+    manifest_path, queue = suite / "manifest.json", suite / "requests.jsonl"
+    manifest = read_json(manifest_path)
+    suite_hash, queue_hash = digest(manifest_path), digest(queue)
+    runs = tmp_path / "runs"
+    output = runs / "fixture" / "shard-0"
+    calls = []
+
+    def replace_suite():
+        write_jsonl(queue, [{
+            "key": "replacement", "request": {
+                "state": "new input", "questions": {"q": {"type": "noul", "instructions": "yes?"}},
+            }, "context": PUBLIC_CONTEXT,
+        }])
+        write_json(manifest_path, {
+            **manifest, "requests": {"path": queue.name, "sha256": digest(queue)},
+            "sources": {"revision": "replacement"},
+        })
+
+    class Predictor:
+        provenance = {"backend": "fixture"}
+
+        def __init__(self, *_args):
+            if stage == "loading":
+                replace_suite()
+
+        def __call__(self, request, _context):
+            calls.append(request["state"])
+            if stage == "inference" and len(calls) == 1:
+                replace_suite()
+            return {"probabilities": {"q": {"false": .1, "true": .9}}}
+
+    monkeypatch.setattr(external_eval, "DecisionPredictor", Predictor)
+    monkeypatch.setattr(sys, "argv", [
+        "external_eval", "--suite", str(suite), "--model", "fixture",
+        "--out", str(output), "--device", "cpu",
+    ])
+    external_eval.main()
+
+    metadata = read_json(output / "run.json")
+    assert calls == ["a", "b", "c"]
+    assert metadata["suite_manifest_sha256"] == suite_hash != digest(manifest_path)
+    assert metadata["request_queue_sha256"] == queue_hash != digest(queue)
+    assert metadata["sources"] == manifest["sources"]
+    predictions, _ = collect_predictions(runs, manifest["models"][0], suite_hash)
+    assert set(predictions) == {"a", "b", "c"}
+    with pytest.raises(ValueError, match="wrong model or suite"):
+        collect_predictions(runs, manifest["models"][0], digest(manifest_path))
+
+
+@pytest.mark.parametrize("shard_index", [0, 1, 3])
+def test_cli_resumes_unchanged_shards(external_suite, tmp_path, monkeypatch, shard_index):
+    calls = []
+
+    class Predictor:
+        provenance = {"backend": "fixture"}
+
+        def __init__(self, *_args):
+            pass
+
+        def __call__(self, request, _context):
+            calls.append(request["state"])
+            return {"probabilities": {"q": {"false": .1, "true": .9}}}
+
+    output = tmp_path / "run"
+    monkeypatch.setattr(external_eval, "DecisionPredictor", Predictor)
+    monkeypatch.setattr(sys, "argv", [
+        "external_eval", "--suite", str(external_suite), "--model", "fixture",
+        "--out", str(output), "--device", "cpu",
+        "--num-shards", "4", "--shard-index", str(shard_index),
+    ])
+    external_eval.main()
+    saved = (output / "predictions.jsonl").read_bytes()
+    external_eval.main()
+
+    expected = ["a", "b", "c"][shard_index::4]
+    assert calls == expected
+    assert (output / "predictions.jsonl").read_bytes() == saved
+    assert read_json(output / "completion.json") == {
+        "complete": True, "requests": len(expected), "ok": len(expected), "rejected": 0,
+    }
+    metadata = read_json(output / "run.json")
+    assert metadata["suite_manifest_sha256"] == digest(external_suite / "manifest.json")
+    assert metadata["request_queue_sha256"] == digest(external_suite / "requests.jsonl")
+
+
+def test_cli_rejects_changed_queue_before_loading(external_suite, tmp_path, monkeypatch):
+    write_jsonl(external_suite / "requests.jsonl", [])
+
+    def forbidden(*_args):
+        pytest.fail("model was loaded before checking the inference queue")
+
+    output = tmp_path / "run"
+    monkeypatch.setattr(external_eval, "DecisionPredictor", forbidden)
+    monkeypatch.setattr(sys, "argv", [
+        "external_eval", "--suite", str(external_suite), "--model", "fixture",
+        "--out", str(output), "--device", "cpu",
+    ])
+    with pytest.raises(ValueError, match="inference queue checksum mismatch"):
+        external_eval.main()
+    assert not output.exists()
 
 
 def test_mapping_and_inference_identity_keep_gold_out():

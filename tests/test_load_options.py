@@ -225,6 +225,7 @@ def loading_entrypoint(request, monkeypatch, tmp_path):
 
         monkeypatch.setattr(benchmark_latency, "LocalPredictor", load)
         monkeypatch.setattr(benchmark_latency, "load_split", lambda *args: [{"_meta": {"id": "row"}}])
+        monkeypatch.setattr(benchmark_latency, "digest", lambda *_: "fixture")
         flags = ["--run", "owner/checkpoint", "--suite", "unused", "--out", str(tmp_path / "latency.json"),
                  "--device", "cpu"]
         run = benchmark_latency.main

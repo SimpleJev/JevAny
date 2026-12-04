@@ -114,6 +114,9 @@ def main(argv=None):
     target = Path(args.out)
     if target.exists():
         parser.error("refusing to overwrite an existing latency report")
+    # Capture provenance before loading a model or measuring requests can take time.
+    suite_hash = digest(Path(args.suite) / "manifest.json")
+    split_hash = digest(Path(args.suite) / "development.jsonl")
     records = load_split(args.suite, "development")
     if args.modality != "all":
         records = [
@@ -144,8 +147,8 @@ def main(argv=None):
     report = measure(records, predictor, args.device, args.warmup, args.repeats, args.seed)
     report.update(
         checkpoint=args.run, base_loading=getattr(predictor, "base_loading", None),
-        suite_manifest_sha256=digest(Path(args.suite) / "manifest.json"),
-        split_sha256=digest(Path(args.suite) / "development.jsonl"),
+        suite_manifest_sha256=suite_hash,
+        split_sha256=split_hash,
         panel_id_sha256=record_digest(identities), panel_ids=identities,
         modality=args.modality,
         timing={

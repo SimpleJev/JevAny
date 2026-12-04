@@ -2,11 +2,71 @@ import math
 
 import pytest
 
+from jevany.suite import digest, read_json, write_json, write_jsonl
 from scripts import benchmark_latency as latency
 
 
 def record(identifier):
     return {"_meta": {"id": identifier}, "questions": {"answer": {}}}
+
+
+@pytest.fixture
+def latency_suite(tmp_path):
+    suite = tmp_path / "suite"
+    suite.mkdir()
+    split = suite / "development.jsonl"
+    write_jsonl(split, [record("a"), record("b")])
+    write_json(suite / "manifest.json", {
+        "files": {split.name: {"sha256": digest(split), "records": 2}},
+    })
+    return suite
+
+
+@pytest.mark.parametrize("stage", ["loading", "measurement"])
+@pytest.mark.parametrize("readout", ["native", "choice"])
+def test_cli_keeps_original_suite_provenance(
+    latency_suite, tmp_path, monkeypatch, stage, readout,
+):
+    suite = latency_suite
+    manifest_path, split = suite / "manifest.json", suite / "development.jsonl"
+    suite_hash, split_hash = digest(manifest_path), digest(split)
+    calls = []
+
+    def replace_suite():
+        write_jsonl(split, [record("replacement")])
+        write_json(manifest_path, {
+            "files": {split.name: {"sha256": digest(split), "records": 1}},
+        })
+
+    class Predictor:
+        provenance = {"backend": "fixture"}
+
+        def __init__(self, *_args, **_kwargs):
+            if stage == "loading":
+                replace_suite()
+
+        def __call__(self, row):
+            calls.append(row["_meta"]["id"])
+            if stage == "measurement" and len(calls) == 2:
+                replace_suite()
+            return {"latency_ms": 2.0, "input_tokens": 42}
+
+    monkeypatch.setattr(latency, "LocalPredictor", Predictor)
+    monkeypatch.setattr("jevany.letter_predictor.LetterReadoutPredictor", Predictor)
+    output = tmp_path / "latency.json"
+    latency.main([
+        "--run", "unused", "--suite", str(suite), "--out", str(output),
+        "--device", "cpu", "--warmup", "1", "--repeats", "1", "--readout", readout,
+    ])
+
+    report = read_json(output)
+    assert calls == ["a", "a", "b"]
+    assert report["panel_ids"] == ["a", "b"]
+    assert report["suite_manifest_sha256"] == suite_hash != digest(manifest_path)
+    assert report["split_sha256"] == split_hash != digest(split)
+    assert report["measured_requests"] == 2
+    assert report["forward_ms"]["median"] == 2.0
+    assert sorted(sample["id"] for sample in report["samples"]) == ["a", "b"]
 
 
 def test_measure_excludes_warmup_and_times_full_predictor(monkeypatch):
@@ -55,12 +115,11 @@ def test_rejected_record_aborts_instead_of_changing_panel():
         latency.measure([record("too-long")], reject, "cpu", warmup=1)
 
 
-def test_cli_rejects_empty_modality_before_loading_model(tmp_path, monkeypatch):
-    monkeypatch.setattr(latency, "load_split", lambda *_: [record("text")])
+def test_cli_rejects_empty_modality_before_loading_model(latency_suite, tmp_path, monkeypatch):
     monkeypatch.setattr(latency, "LocalPredictor", lambda *_: pytest.fail("loaded model"))
     with pytest.raises(SystemExit):
         latency.main([
-            "--run", "unused", "--suite", "unused", "--modality", "video",
+            "--run", "unused", "--suite", str(latency_suite), "--modality", "video",
             "--out", str(tmp_path / "result.json"),
         ])
     assert not (tmp_path / "result.json").exists()
