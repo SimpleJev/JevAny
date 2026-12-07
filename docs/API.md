@@ -70,9 +70,9 @@ same evidence:
 Values that Pydantic cannot convert, such as arbitrary objects or non-UTF-8
 bytes, raise `pydantic.ValidationError`, as do keys that become identical
 after conversion, such as `1` and `"1"` in one object. Numbers must be
-finite, including inside nested objects and arrays. Numeric `NaN` and
-infinity are rejected before inference or HTTP serialization, not converted
-to `null`; use `null` (`None` in Python) for missing evidence.
+finite, including inside nested objects, arrays and Pydantic models. Numeric
+`NaN` and infinity are rejected before inference or HTTP serialization, not
+converted to `null`; use `null` (`None` in Python) for missing evidence.
 
 The default model selector is `jevany-latest`, an alias for the one loaded
 checkpoint. Its reported model ID is also accepted. Unknown selectors raise

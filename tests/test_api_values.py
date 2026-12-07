@@ -7,7 +7,8 @@ from enum import Enum
 from types import SimpleNamespace
 
 import pytest
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic.dataclasses import dataclass
 
 from jevany.api import Media, SystemOneRequest, to_record
 from jevany.client import JevClient
@@ -115,6 +116,25 @@ class AliasedEvidence(BaseModel):
     value: str = Field(alias="input_name")
 
 
+class BinaryEvidence(BaseModel):
+    model_config = ConfigDict(ser_json_bytes="base64")
+    value: bytes
+
+
+class ReadingEvidence(BaseModel):
+    model_config = ConfigDict(ser_json_inf_nan="null")
+    value: float
+
+
+class ContainerReading(BaseModel):
+    values: tuple[float, ...] | set[float] | frozenset[float]
+
+
+@dataclass
+class DataclassReading:
+    value: float
+
+
 @pytest.fixture(params=[
     (datetime(2026, 12, 7), "2026-12-07T00:00:00"),
     (b"evidence", "evidence"),
@@ -125,8 +145,11 @@ class AliasedEvidence(BaseModel):
     (DisplayInt(42), 42),
     (AlternateItems(expected=1), {"expected": 1}),
     (AliasedEvidence(input_name="data"), {"value": "data"}),
+    (BinaryEvidence(value=b"\xff\x00"), {"value": "_wA="}),
+    (ReadingEvidence(value=0.5), {"value": 0.5}),
 ], ids=["datetime", "bytes", "tuple", "decimal", "integer-key", "enum",
-        "integer-subclass", "dict-subclass", "model-alias"])
+        "integer-subclass", "dict-subclass", "model-alias", "model-base64",
+        "model-float"])
 def python_evidence(request):
     value, expected = request.param
     return {"measurements": [1, {"value": value}]}, {"measurements": [1, {"value": expected}]}
@@ -177,6 +200,34 @@ def test_harness_and_tree_preserve_python_evidence(python_evidence):
     assert received[-1] == expected
 
 
+@pytest.mark.parametrize("reading", [ReadingEvidence, DataclassReading])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_harness_and_tree_reject_nonfinite_models(reading, value):
+    from jevany.harness import JevHarness
+    from jevany.symbolic import JevTree
+
+    state = {"reading": reading(value=value)}
+    received = []
+
+    def decide(request):
+        received.append(request)
+        raise AssertionError("invalid evidence reached the backend")
+
+    planner = SimpleNamespace(generate=lambda *_: {
+        "text": json.dumps({"questions": {"branch": {"type": "noul"}}}),
+    })
+    with pytest.raises(ValueError, match="finite"):
+        JevHarness(planner, decide).run("Proceed?", state)
+    tree = JevTree.from_dict({
+        "root": "start", "nodes": {"start": {
+            "question": {"type": "choice", "criteria": {"go": None}}, "branches": {"go": "done"},
+        }}, "outcomes": {"done": "finished"},
+    })
+    with pytest.raises(ValueError, match="finite"):
+        tree.run(state, decide)
+    assert received == []
+
+
 @pytest.mark.parametrize("value,expected", [
     (("a", "b"), ["a", "b"]),
     (b"evidence", "evidence"),
@@ -194,7 +245,10 @@ def test_top_level_python_coercions_remain_compatible(field, value, expected):
     b"\xff",
     {object(): "value"},
     {1: "numeric", "1": "text"},
-], ids=["unknown-object", "non-utf8-bytes", "unknown-key", "colliding-keys"])
+    ReadingEvidence(value=float("nan")),
+    DataclassReading(value=float("nan")),
+], ids=["unknown-object", "non-utf8-bytes", "unknown-key", "colliding-keys",
+        "model-nan", "dataclass-nan"])
 @pytest.mark.parametrize("field", ["state", "instructions", "choice", "noul", "score"])
 def test_clients_reject_invalid_evidence_before_dispatch(decision_client, field, value):
     client, received = decision_client
@@ -202,6 +256,15 @@ def test_clients_reject_invalid_evidence_before_dispatch(decision_client, field,
     with pytest.raises(ValidationError) as caught:
         client.system_one(**request)
     assert caught.value.errors()[0]["loc"][0] == ("state" if field == "state" else "questions")
+    assert received == []
+
+
+def test_clients_reject_cyclic_evidence_before_dispatch(decision_client):
+    client, received = decision_client
+    state = {}
+    state["cycle"] = state
+    with pytest.raises(ValidationError, match="Circular reference"):
+        client.system_one(state, {"q": {"type": "noul"}})
     assert received == []
 
 
@@ -218,6 +281,14 @@ def test_nonfinite_evidence_is_rejected_after_python_conversion(field, value):
     request = evidence_request(field, {"measurements": (value,)})
     with pytest.raises(ValueError, match="finite"):
         SystemOneRequest.model_validate(request)
+
+
+@pytest.mark.parametrize("container", [tuple, set, frozenset])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_nonfinite_model_containers_are_rejected(container, value):
+    state = {"reading": ContainerReading(values=container([value]))}
+    with pytest.raises(ValueError, match="finite"):
+        SystemOneRequest.model_validate(evidence_request("state", state))
 
 
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])

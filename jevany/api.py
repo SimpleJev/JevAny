@@ -24,7 +24,7 @@ def _finite_json(value: Any) -> Any:
     if isinstance(value, dict):
         for item in value.values():
             _finite_json(item)
-    elif isinstance(value, list):
+    elif isinstance(value, (list, tuple, set, frozenset)):
         for item in value:
             _finite_json(item)
     return value
@@ -39,8 +39,10 @@ def _json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 def _json_content(value: Any) -> Any:
     """Use the same JSON evidence for local encoding and HTTP serialization."""
-    value = json.loads(_JSON_SERIALIZER.dump_json(value), object_pairs_hook=_json_object)
-    return _finite_json(value)
+    # JSON serialization rejects cycles; Python mode retains model NaN/Inf.
+    serialized = _JSON_SERIALIZER.dump_json(value)
+    _finite_json(_JSON_SERIALIZER.dump_python(value))
+    return _finite_json(json.loads(serialized, object_pairs_hook=_json_object))
 
 
 JSONContent = Annotated[Union[str, dict, list, int, float, bool, None], AfterValidator(_json_content)]
