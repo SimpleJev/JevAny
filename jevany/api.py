@@ -9,6 +9,7 @@ Score  -> options = ordered level descriptions; answer = expected level, legend,
 import json
 import math
 import re
+from collections import deque
 from datetime import datetime
 from typing import Annotated, Any, Literal, Union
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, model_validator
@@ -24,7 +25,7 @@ def _finite_json(value: Any) -> Any:
     if isinstance(value, dict):
         for item in value.values():
             _finite_json(item)
-    elif isinstance(value, (list, tuple, set, frozenset)):
+    elif isinstance(value, (list, tuple, set, frozenset, deque)):
         for item in value:
             _finite_json(item)
     return value

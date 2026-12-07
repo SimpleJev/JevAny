@@ -73,6 +73,9 @@ after conversion, such as `1` and `"1"` in one object. Numbers must be
 finite, including inside nested objects, arrays and Pydantic models. Numeric
 `NaN` and infinity are rejected before inference or HTTP serialization, not
 converted to `null`; use `null` (`None` in Python) for missing evidence.
+Use lists rather than generators or other one-shot iterators in evidence, and
+`list[T]` rather than `Iterable[T]` for Pydantic model fields, so their values
+are kept for the finite-number check.
 
 The default model selector is `jevany-latest`, an alias for the one loaded
 checkpoint. Its reported model ID is also accepted. Unknown selectors raise

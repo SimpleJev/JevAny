@@ -1,6 +1,7 @@
 """JSON evidence has the same meaning in local and HTTP requests."""
 import io
 import json
+from collections import deque
 from datetime import datetime
 from decimal import Decimal
 from enum import Enum
@@ -130,6 +131,10 @@ class ContainerReading(BaseModel):
     values: tuple[float, ...] | set[float] | frozenset[float]
 
 
+class DequeReading(BaseModel):
+    values: deque[float]
+
+
 @dataclass
 class DataclassReading:
     value: float
@@ -147,9 +152,10 @@ class DataclassReading:
     (AliasedEvidence(input_name="data"), {"value": "data"}),
     (BinaryEvidence(value=b"\xff\x00"), {"value": "_wA="}),
     (ReadingEvidence(value=0.5), {"value": 0.5}),
+    (DequeReading(values=deque([0.5, 1.0])), {"values": [0.5, 1.0]}),
 ], ids=["datetime", "bytes", "tuple", "decimal", "integer-key", "enum",
         "integer-subclass", "dict-subclass", "model-alias", "model-base64",
-        "model-float"])
+        "model-float", "model-deque"])
 def python_evidence(request):
     value, expected = request.param
     return {"measurements": [1, {"value": value}]}, {"measurements": [1, {"value": expected}]}
@@ -287,6 +293,13 @@ def test_nonfinite_evidence_is_rejected_after_python_conversion(field, value):
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
 def test_nonfinite_model_containers_are_rejected(container, value):
     state = {"reading": ContainerReading(values=container([value]))}
+    with pytest.raises(ValueError, match="finite"):
+        SystemOneRequest.model_validate(evidence_request("state", state))
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_nonfinite_deque_model_is_rejected(value):
+    state = {"reading": DequeReading(values=deque([value]))}
     with pytest.raises(ValueError, match="finite"):
         SystemOneRequest.model_validate(evidence_request("state", state))
 
