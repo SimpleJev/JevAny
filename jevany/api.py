@@ -11,7 +11,7 @@ import math
 import re
 from datetime import datetime
 from typing import Annotated, Any, Literal, Union
-from pydantic import AfterValidator, BaseModel, Field, model_validator
+from pydantic import AfterValidator, BaseModel, Field, JsonValue, model_validator
 
 
 def _finite_json(value: Any) -> Any:
@@ -26,7 +26,7 @@ def _finite_json(value: Any) -> Any:
     return value
 
 
-JSONContent = Annotated[Union[str, dict, list, int, float, bool, None], AfterValidator(_finite_json)]
+JSONContent = Annotated[JsonValue, AfterValidator(_finite_json)]
 # The HTTP shape is shared by both readouts. Pointer checkpoints are bounded by
 # the configured context window rather than by a fixed verbalizer vocabulary;
 # LM-token checkpoints enforce their tighter 255-option limit while encoding.

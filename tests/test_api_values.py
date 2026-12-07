@@ -1,16 +1,18 @@
 """JSON evidence has the same meaning in local and HTTP requests."""
 import io
 import json
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
+from pydantic import ValidationError
 
 from jevany.api import Media, SystemOneRequest, to_record
 from jevany.client import JevClient
 
 
 @pytest.fixture(params=["http", "local"])
-def media_client(request, monkeypatch):
+def decision_client(request, monkeypatch):
     received = []
     response = {"answers": {"q": {"type": "noul", "noul": 0.5}}}
     if request.param == "http":
@@ -38,8 +40,8 @@ def media_client(request, monkeypatch):
     [{"type": "image", "uri": f"{index}.png"} for index in range(33)],
 ], ids=["false", "zero", "zero-float", "empty-string", "empty-object",
         "empty-uri", "unsupported-type", "too-many"])
-def test_clients_reject_invalid_media_before_dispatch(media_client, media):
-    client, received = media_client
+def test_clients_reject_invalid_media_before_dispatch(decision_client, media):
+    client, received = decision_client
     with pytest.raises(ValueError, match="media"):
         client.system_one("evidence", {"q": {"type": "noul"}}, media=media)
     assert received == []
@@ -54,8 +56,8 @@ def test_clients_reject_invalid_media_before_dispatch(media_client, media):
     ({"media": [{"type": "image", "uri": f"{index}.png"} for index in range(32)]},
      [{"type": "image", "uri": f"{index}.png"} for index in range(32)]),
 ], ids=["omitted", "none", "empty-list", "image-and-video", "max-count"])
-def test_clients_preserve_valid_media(media_client, kwargs, expected):
-    client, received = media_client
+def test_clients_preserve_valid_media(decision_client, kwargs, expected):
+    client, received = decision_client
     result = client.system_one("evidence", {"q": {"type": "noul"}}, **kwargs)
     assert result["answers"]["q"]["noul"] == 0.5
     assert len(received) == 1
@@ -77,22 +79,44 @@ def test_request_media_count_limit(count, as_json):
             validate(payload)
 
 
-@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
-@pytest.mark.parametrize("field", ["state", "instructions", "choice", "noul", "score"])
-def test_nonfinite_evidence_is_rejected_by_python_and_json_validation(field, value):
-    nested = {"measurements": [1, {"value": value}]}
+def evidence_request(field, value):
     question = {"type": "noul"}
     request = {"state": "evidence", "questions": {"q": question}}
     if field == "state":
-        request["state"] = nested
+        request["state"] = value
     elif field == "instructions":
-        question["instructions"] = nested
+        question["instructions"] = value
     elif field == "choice":
-        question.update(type="choice", criteria={"a": nested, "b": None})
+        question.update(type="choice", criteria={"a": value, "b": None})
     elif field == "noul":
-        question["criteria"] = {"true": nested}
+        question["criteria"] = {"true": value}
     else:
-        question.update(type="score", criteria=["low", nested])
+        question.update(type="score", criteria=["low", value])
+    return request
+
+
+@pytest.mark.parametrize("value", [
+    datetime(2026, 12, 7),
+    b"evidence",
+    ("a", "b"),
+    {"a", "b"},
+    1 + 2j,
+    {1: "numeric key", "1": "text key"},
+], ids=["datetime", "bytes", "tuple", "set", "complex", "nonstring-key"])
+@pytest.mark.parametrize("field", ["state", "instructions", "choice", "noul", "score"])
+def test_clients_reject_non_json_evidence_before_dispatch(decision_client, field, value):
+    client, received = decision_client
+    request = evidence_request(field, {"measurements": [1, {"value": value}]})
+    with pytest.raises(ValidationError) as caught:
+        client.system_one(**request)
+    assert caught.value.errors()[0]["loc"][0] == ("state" if field == "state" else "questions")
+    assert received == []
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("field", ["state", "instructions", "choice", "noul", "score"])
+def test_nonfinite_evidence_is_rejected_by_python_and_json_validation(field, value):
+    request = evidence_request(field, {"measurements": [1, {"value": value}]})
 
     with pytest.raises(ValueError, match="finite"):
         SystemOneRequest.model_validate(request)
@@ -101,9 +125,11 @@ def test_nonfinite_evidence_is_rejected_by_python_and_json_validation(field, val
 
 
 def test_finite_json_evidence_survives_the_wire_without_changing_model_input():
-    values = [None, True, False, 0, -7, 1.25, 1e100, "NaN", "∞", {"nested": ["证据"]}]
+    values = [None, True, False, 0, -7, 1.25, 1e100, "NaN", "∞", {"nested": ["证据", {}, []]}]
     request = SystemOneRequest(state={"values": values}, questions={
-        "q": {"type": "choice", "instructions": values, "criteria": {"a": values, "b": None}},
+        "c": {"type": "choice", "instructions": values, "criteria": {"a": values, "b": None}},
+        "n": {"type": "noul", "criteria": {"false": values, "true": None}},
+        "s": {"type": "score", "criteria": [values, None]},
     })
     decoded = SystemOneRequest.model_validate_json(request.model_dump_json())
     assert decoded == request
