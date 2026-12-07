@@ -2,10 +2,12 @@
 import io
 import json
 from datetime import datetime
+from decimal import Decimal
+from enum import Enum
 from types import SimpleNamespace
 
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from jevany.api import Media, SystemOneRequest, to_record
 from jevany.client import JevClient
@@ -26,7 +28,7 @@ def decision_client(request, monkeypatch):
         from jevany import JevModel
 
         def answer(request):
-            received.append(request.model_dump(mode="json"))
+            received.append(request.model_dump())
             return response
 
         client = JevModel(SimpleNamespace(model_id="jevany-latest", answer=answer))
@@ -95,22 +97,127 @@ def evidence_request(field, value):
     return request
 
 
-@pytest.mark.parametrize("value", [
-    datetime(2026, 12, 7),
-    b"evidence",
-    ("a", "b"),
-    {"a", "b"},
-    1 + 2j,
-    {1: "numeric key", "1": "text key"},
-], ids=["datetime", "bytes", "tuple", "set", "complex", "nonstring-key"])
+class Color(str, Enum):
+    RED = "red"
+
+
+class DisplayInt(int):
+    def __str__(self):
+        return "display value"
+
+
+class AlternateItems(dict):
+    def items(self):
+        return {"unexpected": 1}.items()
+
+
+class AliasedEvidence(BaseModel):
+    value: str = Field(alias="input_name")
+
+
+@pytest.fixture(params=[
+    (datetime(2026, 12, 7), "2026-12-07T00:00:00"),
+    (b"evidence", "evidence"),
+    (("a", "b"), ["a", "b"]),
+    (Decimal("12.50"), "12.50"),
+    ({9: 2}, {"9": 2}),
+    (Color.RED, "red"),
+    (DisplayInt(42), 42),
+    (AlternateItems(expected=1), {"expected": 1}),
+    (AliasedEvidence(input_name="data"), {"value": "data"}),
+], ids=["datetime", "bytes", "tuple", "decimal", "integer-key", "enum",
+        "integer-subclass", "dict-subclass", "model-alias"])
+def python_evidence(request):
+    value, expected = request.param
+    return {"measurements": [1, {"value": value}]}, {"measurements": [1, {"value": expected}]}
+
+
 @pytest.mark.parametrize("field", ["state", "instructions", "choice", "noul", "score"])
-def test_clients_reject_non_json_evidence_before_dispatch(decision_client, field, value):
+def test_python_evidence_normalizes_before_encoding(python_evidence, field):
+    value, expected = python_evidence
+    request = SystemOneRequest.model_validate(evidence_request(field, value))
+    canonical = SystemOneRequest.model_validate(evidence_request(field, expected))
+    decoded = SystemOneRequest.model_validate_json(request.model_dump_json())
+    assert request.model_dump() == canonical.model_dump()
+    assert to_record(request) == to_record(canonical) == to_record(decoded)
+
+
+def test_clients_normalize_python_evidence_before_dispatch(decision_client, python_evidence):
+    client, received = decision_client
+    value, expected = python_evidence
+    client.system_one(value, {"q": {"type": "noul"}})
+    assert received[0]["state"] == expected
+
+
+def test_harness_and_tree_preserve_python_evidence(python_evidence):
+    from jevany.harness import JevHarness
+    from jevany.symbolic import JevTree
+
+    value, expected = python_evidence
+    question = {"type": "choice", "criteria": {"go": None}}
+    response = {"answers": {"branch": {
+        "type": "choice", "choice": "go", "confidence": 1.0, "probabilities": {"go": 1.0},
+    }}}
+    received = []
+
+    def decide(request):
+        received.append(request["state"])
+        return response
+
+    planner = SimpleNamespace(generate=lambda *_: {
+        "text": json.dumps({"questions": {"branch": question}}),
+    })
+    JevHarness(planner, decide).run("Proceed?", value)
+    assert received[-1] == {"task": "Proceed?", "evidence": expected}
+    tree = JevTree.from_dict({
+        "root": "start", "nodes": {"start": {"question": question, "branches": {"go": "done"}}},
+        "outcomes": {"done": "finished"},
+    })
+    assert tree.run(value, decide)["outcome"] == "finished"
+    assert received[-1] == expected
+
+
+@pytest.mark.parametrize("value,expected", [
+    (("a", "b"), ["a", "b"]),
+    (b"evidence", "evidence"),
+    (Decimal("12.50"), 12.5),
+], ids=["tuple", "bytes", "decimal"])
+@pytest.mark.parametrize("field", ["state", "instructions"])
+def test_top_level_python_coercions_remain_compatible(field, value, expected):
+    request = SystemOneRequest.model_validate(evidence_request(field, value))
+    canonical = SystemOneRequest.model_validate(evidence_request(field, expected))
+    assert request == canonical
+
+
+@pytest.mark.parametrize("value", [
+    object(),
+    b"\xff",
+    {object(): "value"},
+    {1: "numeric", "1": "text"},
+], ids=["unknown-object", "non-utf8-bytes", "unknown-key", "colliding-keys"])
+@pytest.mark.parametrize("field", ["state", "instructions", "choice", "noul", "score"])
+def test_clients_reject_invalid_evidence_before_dispatch(decision_client, field, value):
     client, received = decision_client
     request = evidence_request(field, {"measurements": [1, {"value": value}]})
     with pytest.raises(ValidationError) as caught:
         client.system_one(**request)
     assert caught.value.errors()[0]["loc"][0] == ("state" if field == "state" else "questions")
     assert received == []
+
+
+@pytest.mark.parametrize("field", ["state", "instructions"])
+def test_top_level_keys_cannot_collide_after_json_conversion(field):
+    request = evidence_request(field, {1: "numeric", "1": "text"})
+    with pytest.raises(ValueError, match="keys must be unique"):
+        SystemOneRequest.model_validate(request)
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("field", ["state", "instructions", "choice", "noul", "score"])
+def test_nonfinite_evidence_is_rejected_after_python_conversion(field, value):
+    request = evidence_request(field, {"measurements": (value,)})
+    with pytest.raises(ValueError, match="finite"):
+        SystemOneRequest.model_validate(request)
 
 
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])

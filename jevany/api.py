@@ -11,7 +11,11 @@ import math
 import re
 from datetime import datetime
 from typing import Annotated, Any, Literal, Union
-from pydantic import AfterValidator, BaseModel, Field, JsonValue, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, model_validator
+
+
+# Keep non-finite values visible so validation can reject them.
+_JSON_SERIALIZER = TypeAdapter(Any, config=ConfigDict(ser_json_inf_nan="constants"))
 
 
 def _finite_json(value: Any) -> Any:
@@ -26,7 +30,20 @@ def _finite_json(value: Any) -> Any:
     return value
 
 
-JSONContent = Annotated[JsonValue, AfterValidator(_finite_json)]
+def _json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("JSON object keys must be unique after conversion")
+    return value
+
+
+def _json_content(value: Any) -> Any:
+    """Use the same JSON evidence for local encoding and HTTP serialization."""
+    value = json.loads(_JSON_SERIALIZER.dump_json(value), object_pairs_hook=_json_object)
+    return _finite_json(value)
+
+
+JSONContent = Annotated[Union[str, dict, list, int, float, bool, None], AfterValidator(_json_content)]
 # The HTTP shape is shared by both readouts. Pointer checkpoints are bounded by
 # the configured context window rather than by a fixed verbalizer vocabulary;
 # LM-token checkpoints enforce their tighter 255-option limit while encoding.

@@ -57,9 +57,22 @@ constructors fill it in. Instructions may be omitted; explicit instructions
 usually make the intended decision clearer. A request contains 1–64 questions.
 Each question is isolated from siblings during inference.
 
-Numbers in state, instructions and criteria must be finite, including inside
-nested objects and arrays. Numeric `NaN` and infinity are rejected before
-inference or HTTP serialization; use `null` for missing evidence.
+Python values in state, instructions and criteria are converted to JSON values
+by Pydantic before local inference or HTTP serialization, so both paths use the
+same evidence:
+
+```python
+{"at": datetime(2026, 12, 7), "rows": [(1, "North")], "cost": Decimal("12.50"), "hourly": {9: 2}}
+# becomes
+{"at": "2026-12-07T00:00:00", "rows": [[1, "North"]], "cost": "12.50", "hourly": {"9": 2}}
+```
+
+Values that Pydantic cannot convert, such as arbitrary objects or non-UTF-8
+bytes, raise `pydantic.ValidationError`, as do keys that become identical
+after conversion, such as `1` and `"1"` in one object. Numbers must be
+finite, including inside nested objects and arrays. Numeric `NaN` and
+infinity are rejected before inference or HTTP serialization, not converted
+to `null`; use `null` (`None` in Python) for missing evidence.
 
 The default model selector is `jevany-latest`, an alias for the one loaded
 checkpoint. Its reported model ID is also accepted. Unknown selectors raise
