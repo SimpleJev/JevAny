@@ -8,7 +8,7 @@ import torch
 from jevany.benchmark import evaluate_records
 from jevany.checkpoint import LoadOptions, add_placement_arguments
 from jevany.predictors import LocalPredictor
-from jevany.suite import digest, load_split, read_manifest, write_json
+from jevany.suite import load_split, read_manifest, write_json
 
 
 EXPECTED_SUITE = "jevbench-public-v1.4.2.2"
@@ -57,7 +57,7 @@ def main():
                       for row in selected)
         tiers[tier] = {"questions": expected, "correct": correct, "accuracy": correct / expected}
     report.update(protocol="JevBench/public", suite=manifest["name"],
-                  suite_sha256=digest(suite / "development.jsonl"),
+                  suite_sha256=manifest["files"]["development.jsonl"]["sha256"],
                   source_sha256=manifest["source_files"], tiers=tiers)
     write_json(Path(args.out) / "report.json", report)
 

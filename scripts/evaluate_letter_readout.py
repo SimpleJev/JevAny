@@ -13,7 +13,7 @@ import torch
 from jevany.benchmark import evaluate_records
 from jevany.checkpoint import LoadOptions
 from jevany.letter_predictor import LetterReadoutPredictor
-from jevany.suite import digest, write_json
+from jevany.suite import write_json
 from scripts.evaluate_jevbench import load_records
 
 
@@ -101,7 +101,7 @@ def main():
     report.update(
         protocol="JevBench/public development diagnostic",
         suite=manifest["name"],
-        suite_sha256=digest(suite / "development.jsonl"),
+        suite_sha256=manifest["files"]["development.jsonl"]["sha256"],
         source_sha256=manifest["source_files"],
         tiers=tier_report(rows),
         sample_per_tier=args.sample_per_tier,
