@@ -1,8 +1,13 @@
 import json
 import math
+import sys
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
+from jevany.suite import digest, read_json, write_json, write_jsonl
+from scripts import evaluate_choice_readout_matrix as matrix
 from scripts.evaluate_choice_readout_matrix import (
     _attach_soft_gold,
     _typed_record,
@@ -158,3 +163,198 @@ def test_reuse_completed_validates_report_and_component_rows(tmp_path):
     (destination / "choice-rows.json").unlink()
     with pytest.raises(RuntimeError, match="missing or incomplete"):
         reuse_completed("typed_test", [record], owner, destination)
+
+
+@pytest.fixture
+def matrix_inputs(tmp_path):
+    def record(identifier, modality="text"):
+        return {
+            "state": f"Evidence for {identifier}",
+            "questions": {"q": {
+                "type": "choice", "criteria": {"a": "A", "b": "B"},
+                "label": "a", "src": "fixture",
+            }},
+            "_meta": {
+                "id": identifier, "group_id": identifier, "source": "fixture",
+                "variant": "clean", "modality": modality,
+            },
+        }
+
+    paths = {name: tmp_path / name for name in ("jevbench", "transfer", "typed", "jevjudge")}
+    suites = {
+        "jevbench": {"development": [record("jevbench")]},
+        "transfer": {
+            "development": [record("transfer-dev")],
+            "test": [record("transfer-test")],
+        },
+        "jevjudge": {"test": [record("judge-text"), record("judge-image", "image")]},
+    }
+    for name, splits in suites.items():
+        paths[name].mkdir()
+        files = {}
+        for split, records in splits.items():
+            path = paths[name] / f"{split}.jsonl"
+            write_jsonl(path, records)
+            files[path.name] = {"sha256": digest(path), "records": len(records)}
+        write_json(paths[name] / "manifest.json", {"name": name, "files": files})
+
+    (paths["typed"] / "all").mkdir(parents=True)
+    typed = record("typed")
+    pq.write_table(pa.Table.from_pylist([{
+        "id": "typed", "split": "test", "workflow": "fixture",
+        "state": json.dumps(typed["state"]),
+        "questions": json.dumps(typed["questions"]),
+        "gold": json.dumps({"q": {"probabilities": {"a": 0.75, "b": 0.25}}}),
+    }]), paths["typed"] / "all" / "test-00000-of-00001.parquet")
+    typed_manifest = paths["typed"] / ".hf-fetch.json"
+    write_json(typed_manifest, {"resolved_revision": "original-revision"})
+    files = {
+        "jevbench_development_sha256": paths["jevbench"] / "development.jsonl",
+        "jevbench_manifest_sha256": paths["jevbench"] / "manifest.json",
+        "transfer_manifest_sha256": paths["transfer"] / "manifest.json",
+        "transfer_development_sha256": paths["transfer"] / "development.jsonl",
+        "transfer_test_sha256": paths["transfer"] / "test.jsonl",
+        "typed_test_sha256": paths["typed"] / "all" / "test-00000-of-00001.parquet",
+        "jevjudge_test_sha256": paths["jevjudge"] / "test.jsonl",
+        "jevjudge_manifest_sha256": paths["jevjudge"] / "manifest.json",
+    }
+    expected = {key: digest(path) for key, path in files.items()}
+    expected["typed_revision"] = "original-revision"
+    return paths, files, typed_manifest, expected
+
+
+@pytest.fixture(params=["base", "checkpoint"])
+def matrix_cli(request, matrix_inputs, tmp_path, monkeypatch):
+    paths, _, _, _ = matrix_inputs
+    output = tmp_path / "matrix"
+    args = [
+        "evaluate_choice_readout_matrix", f"--{request.param}", "unused",
+        "--base-load-path", "unused", "--model-name", "fixture",
+        "--device", "cpu", "--dtype", "fp32", "--out", str(output),
+    ]
+    for name, path in paths.items():
+        args.extend([f"--{name}", str(path)])
+    if request.param == "checkpoint":
+        args.extend([
+            "--expected-jevbench-native-correct", "1",
+            "--expected-transfer-native-correct", "1",
+        ])
+    monkeypatch.setattr(sys, "argv", args)
+    monkeypatch.setattr(matrix, "_code_revision", lambda: "fixture-code")
+    return output, request.param
+
+
+@pytest.mark.parametrize("change", [
+    "unchanged", "replace-loading", "remove-loading", "replace-inference", "remove-inference",
+])
+def test_matrix_keeps_loaded_dataset_provenance(matrix_inputs, matrix_cli, monkeypatch, change):
+    _, files, typed_manifest, expected = matrix_inputs
+    output, source = matrix_cli
+    calls = []
+
+    def change_inputs(stage):
+        if change == f"replace-{stage}":
+            for path in files.values():
+                path.write_text("replaced after loading\n")
+            write_json(typed_manifest, {"resolved_revision": "replacement-revision"})
+        elif change == f"remove-{stage}":
+            for path in [*files.values(), typed_manifest]:
+                path.unlink()
+
+    class Predictor:
+        checkpoint = None
+        base_loading = {"canonical_base": "unused"}
+        provenance = {"backend": "fixture"}
+
+        def __init__(self, **kwargs):
+            self.return_components = kwargs["return_components"]
+            change_inputs("loading")
+
+        def __call__(self, record):
+            identifier = record["_meta"]["id"]
+            calls.append(identifier)
+            if identifier == "judge-text":
+                change_inputs("inference")
+            probabilities = {"q": {"a": 0.75, "b": 0.25}}
+            result = {"probabilities": probabilities, "latency_ms": 1.0, "input_tokens": 4}
+            if self.return_components:
+                result["component_probabilities"] = {
+                    "choice": probabilities, "native": probabilities,
+                }
+            return result
+
+    monkeypatch.setattr(matrix, "LetterReadoutPredictor", Predictor)
+    matrix.main()
+
+    manifest = read_json(output / "manifest.json")
+    assert manifest["datasets"] == expected
+    assert calls == ["jevbench", "transfer-dev", "transfer-test", "typed", "judge-text"]
+    components = {"choice", "native"} if source == "checkpoint" else {"choice"}
+    assert set(manifest["reports"]) == {
+        "jevbench_public", "transfer_calibration", "transfer_test", "typed_test", "jevjudge_text",
+    }
+    for report in manifest["reports"].values():
+        assert report["records"] == report["questions"] == 1
+        assert set(report["components"]) == components
+        for component in report["components"].values():
+            assert component["clean"]["acc"] == 1.0
+    if change.startswith("replace-"):
+        assert all(manifest["datasets"][key] != digest(path) for key, path in files.items())
+    elif change.startswith("remove-"):
+        assert all(not path.exists() for path in [*files.values(), typed_manifest])
+    else:
+        calls.clear()
+        monkeypatch.setattr(sys, "argv", [
+            *sys.argv, "--resume", "--preexisting-code-revision", "fixture-code",
+        ])
+        matrix.main()
+        resumed = read_json(output / "manifest.json")
+        assert not calls
+        assert resumed["datasets"] == expected
+        assert resumed["reports"] == manifest["reports"]
+        assert set(resumed["protocol"]["resume"]["reused_datasets"]) == set(manifest["reports"])
+
+
+@pytest.mark.parametrize("suite,split", [
+    ("jevbench", "development"), ("transfer", "test"), ("jevjudge", "test"),
+])
+def test_matrix_rejects_corrupt_suite_before_model_loading(
+    matrix_inputs, matrix_cli, monkeypatch, suite, split,
+):
+    paths, _, _, _ = matrix_inputs
+    write_jsonl(paths[suite] / f"{split}.jsonl", [])
+
+    def forbidden(**_kwargs):
+        pytest.fail("invalid suite reached model loading")
+
+    monkeypatch.setattr(matrix, "LetterReadoutPredictor", forbidden)
+    with pytest.raises(ValueError, match="suite checksum mismatch"):
+        matrix.main()
+
+
+@pytest.mark.parametrize("matrix_cli", ["checkpoint"], indirect=True)
+def test_matrix_checks_native_parity_before_heldout_inference(matrix_cli, monkeypatch):
+    output, _ = matrix_cli
+    calls = []
+
+    class Predictor:
+        def __init__(self, **_kwargs):
+            pass
+
+        def __call__(self, record):
+            calls.append(record["_meta"]["id"])
+            return {
+                "component_probabilities": {
+                    "choice": {"q": {"a": 0.75, "b": 0.25}},
+                    "native": {"q": {"a": 0.25, "b": 0.75}},
+                },
+                "latency_ms": 1.0,
+                "input_tokens": 4,
+            }
+
+    monkeypatch.setattr(matrix, "LetterReadoutPredictor", Predictor)
+    with pytest.raises(RuntimeError, match="jevbench_public native parity failed"):
+        matrix.main()
+    assert calls == ["jevbench", "transfer-dev"]
+    assert not (output / "transfer_test").exists()
+    assert not (output / "manifest.json").exists()

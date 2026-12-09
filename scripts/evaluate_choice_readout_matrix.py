@@ -301,6 +301,34 @@ def main() -> None:
         if args.preexisting_code_revision:
             parser.error("--preexisting-code-revision requires --resume")
         args.out.mkdir(parents=True, exist_ok=False)
+
+    # Retain loaded inputs and their provenance before model loading or inference.
+    parity_datasets = {
+        "jevbench_public": load_split(args.jevbench, "development"),
+        "transfer_calibration": load_split(args.transfer, "development"),
+    }
+    heldout_datasets = {
+        "transfer_test": load_split(args.transfer, "test", allow_test=True),
+        "typed_test": [_typed_record(row) for row in _typed_rows(args.typed, "test")],
+        "jevjudge_text": [
+            record for record in load_split(args.jevjudge, "test", allow_test=True)
+            if record["_meta"]["modality"] == "text"
+        ],
+    }
+    typed_manifest = read_json(args.typed / ".hf-fetch.json")
+    dataset_provenance = {
+        "jevbench_development_sha256": digest(args.jevbench / "development.jsonl"),
+        "jevbench_manifest_sha256": digest(args.jevbench / "manifest.json"),
+        "transfer_manifest_sha256": digest(args.transfer / "manifest.json"),
+        "transfer_development_sha256": digest(args.transfer / "development.jsonl"),
+        "transfer_test_sha256": digest(args.transfer / "test.jsonl"),
+        "typed_revision": typed_manifest["resolved_revision"],
+        "typed_test_sha256": digest(
+            args.typed / "all" / "test-00000-of-00001.parquet"
+        ),
+        "jevjudge_test_sha256": digest(args.jevjudge / "test.jsonl"),
+        "jevjudge_manifest_sha256": digest(args.jevjudge / "manifest.json"),
+    }
     options = LoadOptions(
         dtype={"fp32": torch.float32, "bf16": torch.bfloat16}[args.dtype],
         merge=False,
@@ -337,10 +365,6 @@ def main() -> None:
         dataset_code_revisions[name] = current_code_revision
         return report
 
-    parity_datasets = {
-        "jevbench_public": load_split(args.jevbench, "development"),
-        "transfer_calibration": load_split(args.transfer, "development"),
-    }
     reports = {
         name: run_dataset(name, records)
         for name, records in parity_datasets.items()
@@ -357,14 +381,6 @@ def main() -> None:
                     raise RuntimeError(
                         f"{dataset} native parity failed: expected {expected}, got {actual}"
                     )
-    heldout_datasets = {
-        "transfer_test": load_split(args.transfer, "test", allow_test=True),
-        "typed_test": [_typed_record(row) for row in _typed_rows(args.typed, "test")],
-        "jevjudge_text": [
-            record for record in load_split(args.jevjudge, "test", allow_test=True)
-            if record["_meta"]["modality"] == "text"
-        ],
-    }
     reports.update({
         name: run_dataset(name, records)
         for name, records in heldout_datasets.items()
@@ -372,7 +388,6 @@ def main() -> None:
     if reused_datasets and not args.preexisting_code_revision:
         parser.error("--preexisting-code-revision is required when reports are reused")
 
-    typed_manifest = json.loads((args.typed / ".hf-fetch.json").read_text())
     manifest = {
         "model": args.model_name,
         "source": {"base": args.base, "checkpoint": args.checkpoint},
@@ -415,19 +430,7 @@ def main() -> None:
                 "dataset_code_revisions": dataset_code_revisions,
             },
         },
-        "datasets": {
-            "jevbench_development_sha256": digest(args.jevbench / "development.jsonl"),
-            "jevbench_manifest_sha256": digest(args.jevbench / "manifest.json"),
-            "transfer_manifest_sha256": digest(args.transfer / "manifest.json"),
-            "transfer_development_sha256": digest(args.transfer / "development.jsonl"),
-            "transfer_test_sha256": digest(args.transfer / "test.jsonl"),
-            "typed_revision": typed_manifest["resolved_revision"],
-            "typed_test_sha256": digest(
-                args.typed / "all" / "test-00000-of-00001.parquet"
-            ),
-            "jevjudge_test_sha256": digest(args.jevjudge / "test.jsonl"),
-            "jevjudge_manifest_sha256": digest(args.jevjudge / "manifest.json"),
-        },
+        "datasets": dataset_provenance,
         "reports": reports,
     }
     write_json(args.out / "manifest.json", manifest)
