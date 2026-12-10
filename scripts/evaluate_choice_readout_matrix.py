@@ -134,6 +134,8 @@ def _typed_soft_metrics(rows: list[dict], bins: int = 15) -> dict:
 
 
 def evaluate(name: str, records: list[dict], predictor, destination: Path) -> dict:
+    # Bind reuse to ordered inputs, including labels, soft targets and metadata.
+    records_sha256 = record_digest(records)
     destination.mkdir(parents=True, exist_ok=False)
     component_rows: dict[str, list[dict]] = defaultdict(list)
     latencies = []
@@ -176,6 +178,7 @@ def evaluate(name: str, records: list[dict], predictor, destination: Path) -> di
     report = {
         "dataset": name,
         "records": len(records),
+        "records_sha256": records_sha256,
         "questions": sum(len(record["questions"]) for record in records),
         "components": reports,
         "components_executed": sorted(component_rows),
@@ -219,6 +222,16 @@ def reuse_completed(
         or actual_components != expected_components
     ):
         raise RuntimeError(f"completed report does not match requested resume dataset: {destination}")
+    if report.get("records_sha256") is None:
+        raise RuntimeError(
+            f"completed report has no input fingerprint: {report_path}; "
+            "rerun evaluation in a new output directory"
+        )
+    if report["records_sha256"] != record_digest(records):
+        raise RuntimeError(
+            f"completed report input fingerprint does not match requested resume dataset: {destination}; "
+            "use the original inputs or rerun evaluation in a new output directory"
+        )
     for component in expected_components:
         rows_path = destination / f"{component}-rows.json"
         if not rows_path.is_file() or len(read_json(rows_path)) != expected_questions:

@@ -1,6 +1,8 @@
 import json
 import math
 import sys
+from copy import deepcopy
+from types import SimpleNamespace
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -163,6 +165,79 @@ def test_reuse_completed_validates_report_and_component_rows(tmp_path):
     (destination / "choice-rows.json").unlink()
     with pytest.raises(RuntimeError, match="missing or incomplete"):
         reuse_completed("typed_test", [record], owner, destination)
+
+
+@pytest.fixture(params=[False, True], ids=["base", "checkpoint"])
+def completed_dataset(request, tmp_path):
+    records = [{
+        "state": f"Evidence {index}",
+        "questions": {
+            "q": {"type": "choice", "criteria": {"a": "A", "b": "B"},
+                  "label": "a", "target": {"a": 0.75, "b": 0.25}, "src": "fixture"},
+            "done": {"type": "noul", "label": True,
+                     "target": {"false": 0.25, "true": 0.75}, "src": "fixture"},
+        },
+        "_meta": {"id": f"fixture/{index}", "group_id": str(index),
+                  "source": "fixture", "variant": "clean"},
+    } for index in range(2)]
+    owner = SimpleNamespace(return_components=request.param)
+
+    def predictor(_record):
+        probabilities = {"q": {"a": 0.75, "b": 0.25}, "done": {"false": 0.25, "true": 0.75}}
+        result = {"probabilities": probabilities, "latency_ms": 1.0, "input_tokens": 4}
+        if owner.return_components:
+            result["component_probabilities"] = {"choice": probabilities, "native": probabilities}
+        return result
+
+    destination = tmp_path / "typed_test"
+    report = evaluate("typed_test", records, predictor, destination)
+    return records, owner, destination, report
+
+
+def test_reuse_accepts_identical_inputs_loaded_again(completed_dataset):
+    records, owner, destination, report = completed_dataset
+    reloaded = json.loads(json.dumps(records))
+    assert reuse_completed("typed_test", reloaded, owner, destination) == report
+
+
+@pytest.mark.parametrize("change", [
+    "state", "instructions", "label", "soft-target", "record-id", "source",
+    "record-order", "question-order", "option-order",
+])
+def test_reuse_rejects_changed_inputs_with_unchanged_counts(completed_dataset, change):
+    records, owner, destination, report = completed_dataset
+    changed = deepcopy(records)
+    question = changed[0]["questions"]["q"]
+    if change == "state":
+        changed[0]["state"] = "Different evidence"
+    elif change == "instructions":
+        question["instructions"] = "Use the updated policy"
+    elif change == "label":
+        question["label"] = "b"
+    elif change == "soft-target":
+        question["target"] = {"a": 0.6, "b": 0.4}
+    elif change == "record-id":
+        changed[0]["_meta"]["id"] = "replacement"
+    elif change == "source":
+        changed[0]["_meta"]["source"] = "replacement"
+    elif change == "record-order":
+        changed.reverse()
+    elif change == "question-order":
+        changed[0]["questions"] = dict(reversed(changed[0]["questions"].items()))
+    elif change == "option-order":
+        question["criteria"] = dict(reversed(question["criteria"].items()))
+
+    with pytest.raises(RuntimeError, match="input fingerprint"):
+        reuse_completed("typed_test", changed, owner, destination)
+    assert read_json(destination / "report.json") == report
+
+
+def test_reuse_rejects_legacy_reports_without_input_fingerprint(completed_dataset):
+    records, owner, destination, report = completed_dataset
+    report.pop("records_sha256", None)
+    write_json(destination / "report.json", report)
+    with pytest.raises(RuntimeError, match="no input fingerprint.*new output directory"):
+        reuse_completed("typed_test", records, owner, destination)
 
 
 @pytest.fixture
@@ -358,3 +433,48 @@ def test_matrix_checks_native_parity_before_heldout_inference(matrix_cli, monkey
     assert calls == ["jevbench", "transfer-dev"]
     assert not (output / "transfer_test").exists()
     assert not (output / "manifest.json").exists()
+
+
+def test_matrix_resume_rejects_changed_labels_without_replacing_results(
+    matrix_inputs, matrix_cli, monkeypatch,
+):
+    paths, _, _, _ = matrix_inputs
+    output, _ = matrix_cli
+    calls = []
+
+    class Predictor:
+        checkpoint = None
+        base_loading = {"canonical_base": "unused"}
+        provenance = {"backend": "fixture"}
+
+        def __init__(self, **kwargs):
+            self.return_components = kwargs["return_components"]
+
+        def __call__(self, record):
+            calls.append(record["_meta"]["id"])
+            probabilities = {"q": {"a": 0.75, "b": 0.25}}
+            result = {"probabilities": probabilities, "latency_ms": 1.0, "input_tokens": 4}
+            if self.return_components:
+                result["component_probabilities"] = {"choice": probabilities, "native": probabilities}
+            return result
+
+    monkeypatch.setattr(matrix, "LetterReadoutPredictor", Predictor)
+    matrix.main()
+    original = {path.relative_to(output): path.read_bytes() for path in output.rglob("*") if path.is_file()}
+    data_path = paths["jevbench"] / "development.jsonl"
+    records = [json.loads(line) for line in data_path.read_text().splitlines()]
+    records[0]["questions"]["q"]["label"] = "b"
+    write_jsonl(data_path, records)
+    manifest_path = paths["jevbench"] / "manifest.json"
+    manifest = read_json(manifest_path)
+    manifest["files"][data_path.name]["sha256"] = digest(data_path)
+    write_json(manifest_path, manifest)
+    calls.clear()
+    monkeypatch.setattr(sys, "argv", [
+        *sys.argv, "--resume", "--preexisting-code-revision", "fixture-code",
+    ])
+
+    with pytest.raises(RuntimeError, match="input fingerprint"):
+        matrix.main()
+    assert not calls
+    assert {path.relative_to(output): path.read_bytes() for path in output.rglob("*") if path.is_file()} == original
