@@ -18,6 +18,8 @@ from scripts.evaluate_choice_readout_matrix import (
     reuse_completed,
 )
 
+INFERENCE = {"backend": "fixture"}
+
 
 def test_typed_record_uses_ordered_argmax_when_soft_gold_is_tied():
     row = {
@@ -121,7 +123,7 @@ def test_evaluate_base_only_result_saves_choice_component(tmp_path):
         }
 
     destination = tmp_path / "base"
-    report = evaluate("typed_test", [record], predictor, destination)
+    report = evaluate("typed_test", [record], predictor, destination, inference=INFERENCE)
 
     assert set(report["components"]) == {"choice"}
     assert report["components"]["choice"]["clean"]["acc"] == pytest.approx(1.0)
@@ -157,14 +159,14 @@ def test_reuse_completed_validates_report_and_component_rows(tmp_path):
             "efficient_long_context_attention_used": False,
         }
 
-    expected = evaluate("typed_test", [record], predictor, destination)
+    expected = evaluate("typed_test", [record], predictor, destination, inference=INFERENCE)
     owner = type("Predictor", (), {"return_components": False})()
 
-    assert reuse_completed("typed_test", [record], owner, destination) == expected
+    assert reuse_completed("typed_test", [record], owner, destination, inference=INFERENCE) == expected
 
     (destination / "choice-rows.json").unlink()
     with pytest.raises(RuntimeError, match="missing or incomplete"):
-        reuse_completed("typed_test", [record], owner, destination)
+        reuse_completed("typed_test", [record], owner, destination, inference=INFERENCE)
 
 
 @pytest.fixture(params=[False, True], ids=["base", "checkpoint"])
@@ -190,14 +192,14 @@ def completed_dataset(request, tmp_path):
         return result
 
     destination = tmp_path / "typed_test"
-    report = evaluate("typed_test", records, predictor, destination)
+    report = evaluate("typed_test", records, predictor, destination, inference=INFERENCE)
     return records, owner, destination, report
 
 
 def test_reuse_accepts_identical_inputs_loaded_again(completed_dataset):
     records, owner, destination, report = completed_dataset
     reloaded = json.loads(json.dumps(records))
-    assert reuse_completed("typed_test", reloaded, owner, destination) == report
+    assert reuse_completed("typed_test", reloaded, owner, destination, inference=INFERENCE) == report
 
 
 @pytest.mark.parametrize("change", [
@@ -228,7 +230,7 @@ def test_reuse_rejects_changed_inputs_with_unchanged_counts(completed_dataset, c
         question["criteria"] = dict(reversed(question["criteria"].items()))
 
     with pytest.raises(RuntimeError, match="input fingerprint"):
-        reuse_completed("typed_test", changed, owner, destination)
+        reuse_completed("typed_test", changed, owner, destination, inference=INFERENCE)
     assert read_json(destination / "report.json") == report
 
 
@@ -237,7 +239,7 @@ def test_reuse_rejects_legacy_reports_without_input_fingerprint(completed_datase
     report.pop("records_sha256", None)
     write_json(destination / "report.json", report)
     with pytest.raises(RuntimeError, match="no input fingerprint.*new output directory"):
-        reuse_completed("typed_test", records, owner, destination)
+        reuse_completed("typed_test", records, owner, destination, inference=INFERENCE)
 
 
 @pytest.fixture
@@ -413,6 +415,10 @@ def test_matrix_checks_native_parity_before_heldout_inference(matrix_cli, monkey
     calls = []
 
     class Predictor:
+        checkpoint = None
+        base_loading = {"canonical_base": "unused"}
+        provenance = {"backend": "fixture"}
+
         def __init__(self, **_kwargs):
             pass
 
@@ -478,3 +484,267 @@ def test_matrix_resume_rejects_changed_labels_without_replacing_results(
         matrix.main()
     assert not calls
     assert {path.relative_to(output): path.read_bytes() for path in output.rglob("*") if path.is_file()} == original
+
+
+@pytest.fixture
+def matrix_predictor(matrix_cli, tmp_path, monkeypatch):
+    _, source = matrix_cli
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.mkdir()
+    for filename in ("adapter_model.safetensors", "head.pt", "adapter_config.json"):
+        (checkpoint / filename).write_bytes(b"original checkpoint fixture")
+    calls = []
+
+    class Predictor:
+        base_loading = {"canonical_base": "unused", "override_config_sha256": "original"}
+        provenance = {"backend": "fixture", "chat_template_sha256": "original"}
+        fail_on = None
+
+        def __init__(self, **kwargs):
+            self.return_components = kwargs["return_components"]
+            self.checkpoint = (
+                SimpleNamespace(path=checkpoint, requested=kwargs["checkpoint"])
+                if source == "checkpoint" else None
+            )
+
+        def __call__(self, record):
+            identifier = record["_meta"]["id"]
+            if identifier == self.fail_on:
+                raise RuntimeError("interrupted fixture")
+            calls.append(identifier)
+            probabilities = {"q": {"a": 0.75, "b": 0.25}}
+            result = {"probabilities": probabilities, "latency_ms": 1.0, "input_tokens": 4}
+            if self.return_components:
+                result["component_probabilities"] = {"choice": probabilities, "native": probabilities}
+            return result
+
+    monkeypatch.setattr(matrix, "LetterReadoutPredictor", Predictor)
+    return Predictor, calls, checkpoint
+
+
+def _matrix_files(output):
+    return {path.relative_to(output): path.read_bytes() for path in output.rglob("*") if path.is_file()}
+
+
+@pytest.mark.parametrize("flag,value", [
+    ("source", "different-model"), ("--base-load-path", "different-weights"),
+    ("--device", "cuda"), ("--dtype", "bf16"), ("--attn", "eager"),
+    ("--max-tokens", "32768"), ("--efficient-long-context-tokens", "4096"),
+])
+def test_matrix_resume_rejects_changed_inference_settings(
+    matrix_cli, matrix_predictor, monkeypatch, flag, value,
+):
+    output, source = matrix_cli
+    _, calls, _ = matrix_predictor
+    matrix.main()
+    original = _matrix_files(output)
+    args = list(sys.argv)
+    flag = f"--{source}" if flag == "source" else flag
+    if flag in args:
+        args[args.index(flag) + 1] = value
+    else:
+        args.extend([flag, value])
+    monkeypatch.setattr(sys, "argv", [
+        *args, "--resume", "--preexisting-code-revision", "fixture-code",
+    ])
+    calls.clear()
+
+    with pytest.raises(RuntimeError, match="inference.*does not match"):
+        matrix.main()
+
+    assert not calls
+    assert _matrix_files(output) == original
+
+
+@pytest.mark.parametrize("matrix_cli", ["base"], indirect=True)
+def test_matrix_resume_rejects_changed_base_revision(matrix_cli, matrix_predictor, monkeypatch):
+    output, _ = matrix_cli
+    _, calls, _ = matrix_predictor
+    matrix.main()
+    original = _matrix_files(output)
+    calls.clear()
+    monkeypatch.setattr(sys, "argv", [
+        *sys.argv, "--revision", "different-revision", "--resume",
+        "--preexisting-code-revision", "fixture-code",
+    ])
+
+    with pytest.raises(RuntimeError, match="inference.*does not match"):
+        matrix.main()
+
+    assert not calls
+    assert _matrix_files(output) == original
+
+
+@pytest.mark.parametrize("matrix_cli", ["checkpoint"], indirect=True)
+@pytest.mark.parametrize("filename", ["adapter_model.safetensors", "head.pt", "adapter_config.json"])
+def test_matrix_resume_rejects_changed_checkpoint_bytes(
+    matrix_cli, matrix_predictor, monkeypatch, filename,
+):
+    output, _ = matrix_cli
+    _, calls, checkpoint = matrix_predictor
+    matrix.main()
+    original = _matrix_files(output)
+    (checkpoint / filename).write_bytes(b"changed checkpoint fixture")
+    calls.clear()
+    monkeypatch.setattr(sys, "argv", [
+        *sys.argv, "--resume", "--preexisting-code-revision", "fixture-code",
+    ])
+
+    with pytest.raises(RuntimeError, match="inference.*does not match"):
+        matrix.main()
+
+    assert not calls
+    assert _matrix_files(output) == original
+
+
+@pytest.mark.parametrize("field,key", [
+    ("base_loading", "override_config_sha256"), ("provenance", "chat_template_sha256"),
+])
+def test_matrix_resume_rejects_changed_resolved_model_provenance(
+    matrix_cli, matrix_predictor, monkeypatch, field, key,
+):
+    output, _ = matrix_cli
+    predictor, calls, _ = matrix_predictor
+    matrix.main()
+    original = _matrix_files(output)
+    getattr(predictor, field)[key] = "changed"
+    calls.clear()
+    monkeypatch.setattr(sys, "argv", [
+        *sys.argv, "--resume", "--preexisting-code-revision", "fixture-code",
+    ])
+
+    with pytest.raises(RuntimeError, match="inference.*does not match"):
+        matrix.main()
+
+    assert not calls
+    assert _matrix_files(output) == original
+
+
+def test_matrix_resume_rejects_reports_without_inference_provenance(
+    matrix_cli, matrix_predictor, monkeypatch,
+):
+    output, _ = matrix_cli
+    _, calls, _ = matrix_predictor
+    matrix.main()
+    report_path = output / "jevjudge_text" / "report.json"
+    report = read_json(report_path)
+    report.pop("inference", None)
+    write_json(report_path, report)
+    original = _matrix_files(output)
+    calls.clear()
+    monkeypatch.setattr(sys, "argv", [
+        *sys.argv, "--resume", "--preexisting-code-revision", "fixture-code",
+    ])
+
+    with pytest.raises(RuntimeError, match="no inference provenance.*new output directory"):
+        matrix.main()
+
+    assert not calls
+    assert _matrix_files(output) == original
+
+
+def test_matrix_resume_validates_later_reports_before_new_inference(
+    matrix_cli, matrix_predictor, monkeypatch,
+):
+    output, _ = matrix_cli
+    _, calls, _ = matrix_predictor
+    matrix.main()
+    first = output / "jevbench_public"
+    for path in first.iterdir():
+        path.unlink()
+    first.rmdir()
+    report_path = output / "jevjudge_text" / "report.json"
+    report = read_json(report_path)
+    report["inference"] = {"model": "unrelated model"}
+    write_json(report_path, report)
+    original = _matrix_files(output)
+    calls.clear()
+    monkeypatch.setattr(sys, "argv", [
+        *sys.argv, "--resume", "--preexisting-code-revision", "fixture-code",
+    ])
+
+    with pytest.raises(RuntimeError, match="inference.*does not match"):
+        matrix.main()
+
+    assert not calls
+    assert not first.exists()
+    assert _matrix_files(output) == original
+
+
+def test_matrix_resumes_interrupted_run_without_a_final_manifest(
+    matrix_cli, matrix_predictor, monkeypatch,
+):
+    output, _ = matrix_cli
+    predictor, calls, _ = matrix_predictor
+    predictor.fail_on = "transfer-test"
+    with pytest.raises(RuntimeError, match="interrupted fixture"):
+        matrix.main()
+    assert not (output / "manifest.json").exists()
+    saved = _matrix_files(output / "jevbench_public")
+    # The existing contract requires moving an incomplete panel aside.
+    (output / "transfer_test").rename(output.parent / "incomplete-transfer")
+    predictor.fail_on = None
+    calls.clear()
+    monkeypatch.setattr(sys, "argv", [
+        *sys.argv, "--resume", "--preexisting-code-revision", "fixture-code",
+    ])
+
+    matrix.main()
+
+    assert calls == ["transfer-test", "typed", "judge-text"]
+    assert _matrix_files(output / "jevbench_public") == saved
+    manifest = read_json(output / "manifest.json")
+    assert manifest["protocol"]["resume"]["reused_datasets"] == [
+        "jevbench_public", "transfer_calibration",
+    ]
+
+
+def test_matrix_resume_rejects_changed_runtime(matrix_cli, matrix_predictor, monkeypatch):
+    output, _ = matrix_cli
+    _, calls, _ = matrix_predictor
+    matrix.main()
+    original = _matrix_files(output)
+    calls.clear()
+    monkeypatch.setattr(matrix.platform, "python_version", lambda: "different-version")
+    monkeypatch.setattr(sys, "argv", [
+        *sys.argv, "--resume", "--preexisting-code-revision", "fixture-code",
+    ])
+
+    with pytest.raises(RuntimeError, match="inference.*does not match"):
+        matrix.main()
+
+    assert not calls
+    assert _matrix_files(output) == original
+
+
+def test_matrix_keeps_model_provenance_captured_before_inference(
+    matrix_cli, matrix_predictor, monkeypatch,
+):
+    output, source = matrix_cli
+    predictor, _, checkpoint = matrix_predictor
+    expected_files = {path.name: digest(path) for path in checkpoint.iterdir()}
+    call = predictor.__call__
+
+    def mutate(self, record):
+        result = call(self, record)
+        predictor.base_loading["override_config_sha256"] = "changed during inference"
+        predictor.provenance["chat_template_sha256"] = "changed during inference"
+        for path in checkpoint.iterdir():
+            path.write_bytes(b"changed after model loading")
+        return result
+
+    monkeypatch.setattr(predictor, "__call__", mutate)
+    matrix.main()
+
+    manifest = read_json(output / "manifest.json")
+    assert manifest["base_loading"]["override_config_sha256"] == "original"
+    assert manifest["predictor"]["chat_template_sha256"] == "original"
+    for name, report in manifest["reports"].items():
+        assert read_json(output / name / "report.json") == report
+        assert report["inference"]["base_loading"] == manifest["base_loading"]
+        assert report["inference"]["predictor"] == manifest["predictor"]
+        assert report["inference"]["checkpoint_artifacts"] == manifest["checkpoint_artifacts"]
+    if source == "checkpoint":
+        assert {
+            name: evidence["sha256"] for name, evidence in manifest["checkpoint_artifacts"]["files"].items()
+        } == expected_files

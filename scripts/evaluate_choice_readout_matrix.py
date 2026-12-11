@@ -17,6 +17,7 @@ import statistics
 import subprocess
 import time
 from collections import defaultdict
+from copy import deepcopy
 from pathlib import Path
 import math
 
@@ -133,9 +134,12 @@ def _typed_soft_metrics(rows: list[dict], bins: int = 15) -> dict:
     }
 
 
-def evaluate(name: str, records: list[dict], predictor, destination: Path) -> dict:
+def evaluate(
+    name: str, records: list[dict], predictor, destination: Path, *, inference: dict,
+) -> dict:
     # Bind reuse to ordered inputs, including labels, soft targets and metadata.
     records_sha256 = record_digest(records)
+    inference = deepcopy(inference)
     destination.mkdir(parents=True, exist_ok=False)
     component_rows: dict[str, list[dict]] = defaultdict(list)
     latencies = []
@@ -179,6 +183,7 @@ def evaluate(name: str, records: list[dict], predictor, destination: Path) -> di
         "dataset": name,
         "records": len(records),
         "records_sha256": records_sha256,
+        "inference": inference,
         "questions": sum(len(record["questions"]) for record in records),
         "components": reports,
         "components_executed": sorted(component_rows),
@@ -202,6 +207,8 @@ def reuse_completed(
     records: list[dict],
     predictor,
     destination: Path,
+    *,
+    inference: dict,
 ) -> dict:
     """Load and validate one completed dataset from an interrupted matrix run."""
 
@@ -231,6 +238,16 @@ def reuse_completed(
         raise RuntimeError(
             f"completed report input fingerprint does not match requested resume dataset: {destination}; "
             "use the original inputs or rerun evaluation in a new output directory"
+        )
+    if report.get("inference") is None:
+        raise RuntimeError(
+            f"completed report has no inference provenance: {report_path}; "
+            "rerun evaluation in a new output directory"
+        )
+    if report["inference"] != inference:
+        raise RuntimeError(
+            f"completed report inference provenance does not match requested resume: {destination}; "
+            "use the original model and inference settings or rerun evaluation in a new output directory"
         )
     for component in expected_components:
         rows_path = destination / f"{component}-rows.json"
@@ -362,19 +379,55 @@ def main() -> None:
         efficient_long_context_tokens=args.efficient_long_context_tokens,
         max_tokens=args.max_tokens,
     )
+    # Capture the loaded model and settings before inference can change artifacts
+    # or predictor metadata. Each completed panel must stand alone after a crash.
+    inference = deepcopy({
+        "source": {
+            "base": args.base, "checkpoint": args.checkpoint, "revision": args.revision,
+            "base_load_path": str(Path(args.base_load_path).resolve()),
+        },
+        "settings": {
+            "device": args.device, "dtype": args.dtype, "attn": args.attn,
+            "max_tokens": args.max_tokens,
+            "efficient_long_context_tokens": args.efficient_long_context_tokens,
+        },
+        "checkpoint_artifacts": _checkpoint_artifacts(predictor),
+        "base_loading": predictor.base_loading,
+        "predictor": predictor.provenance,
+        "runtime": {
+            "python": platform.python_version(),
+            "torch": torch.__version__,
+            "cuda": torch.version.cuda,
+            "transformers": transformers.__version__,
+            "peft": peft.__version__,
+            "numpy": np.__version__,
+            "pyarrow": pyarrow.__version__,
+            "safetensors": safetensors.__version__,
+        },
+    })
 
     current_code_revision = _code_revision()
     dataset_code_revisions = {}
     reused_datasets = []
+    completed = {}
+    if args.resume:
+        # Validate every reused panel before producing any new results.
+        for name, records in {**parity_datasets, **heldout_datasets}.items():
+            destination = args.out / name
+            if destination.exists():
+                if not args.preexisting_code_revision:
+                    parser.error("--preexisting-code-revision is required when reports are reused")
+                completed[name] = reuse_completed(
+                    name, records, predictor, destination, inference=inference,
+                )
 
     def run_dataset(name: str, records: list[dict]) -> dict:
         destination = args.out / name
-        if args.resume and destination.exists():
-            report = reuse_completed(name, records, predictor, destination)
+        if name in completed:
             reused_datasets.append(name)
             dataset_code_revisions[name] = args.preexisting_code_revision
-            return report
-        report = evaluate(name, records, predictor, destination)
+            return completed[name]
+        report = evaluate(name, records, predictor, destination, inference=inference)
         dataset_code_revisions[name] = current_code_revision
         return report
 
@@ -398,24 +451,14 @@ def main() -> None:
         name: run_dataset(name, records)
         for name, records in heldout_datasets.items()
     })
-    if reused_datasets and not args.preexisting_code_revision:
-        parser.error("--preexisting-code-revision is required when reports are reused")
-
     manifest = {
         "model": args.model_name,
         "source": {"base": args.base, "checkpoint": args.checkpoint},
-        "checkpoint_artifacts": _checkpoint_artifacts(predictor),
-        "base_loading": predictor.base_loading,
-        "predictor": predictor.provenance,
+        "checkpoint_artifacts": inference["checkpoint_artifacts"],
+        "base_loading": inference["base_loading"],
+        "predictor": inference["predictor"],
         "runtime": {
-            "python": platform.python_version(),
-            "torch": torch.__version__,
-            "cuda": torch.version.cuda,
-            "transformers": transformers.__version__,
-            "peft": peft.__version__,
-            "numpy": np.__version__,
-            "pyarrow": pyarrow.__version__,
-            "safetensors": safetensors.__version__,
+            **inference["runtime"],
             "code_revision": current_code_revision,
         },
         "protocol": {
