@@ -643,8 +643,9 @@ def test_matrix_resume_rejects_reports_without_inference_provenance(
     assert _matrix_files(output) == original
 
 
+@pytest.mark.parametrize("invalid", ["inference", "incomplete", "missing-revision"])
 def test_matrix_resume_validates_later_reports_before_new_inference(
-    matrix_cli, matrix_predictor, monkeypatch,
+    matrix_cli, matrix_predictor, monkeypatch, capsys, invalid,
 ):
     output, _ = matrix_cli
     _, calls, _ = matrix_predictor
@@ -654,17 +655,28 @@ def test_matrix_resume_validates_later_reports_before_new_inference(
         path.unlink()
     first.rmdir()
     report_path = output / "jevjudge_text" / "report.json"
-    report = read_json(report_path)
-    report["inference"] = {"model": "unrelated model"}
-    write_json(report_path, report)
+    if invalid == "inference":
+        report = read_json(report_path)
+        report["inference"] = {"model": "unrelated model"}
+        write_json(report_path, report)
+    elif invalid == "incomplete":
+        report_path.unlink()
     original = _matrix_files(output)
     calls.clear()
-    monkeypatch.setattr(sys, "argv", [
-        *sys.argv, "--resume", "--preexisting-code-revision", "fixture-code",
-    ])
+    args = [*sys.argv, "--resume"]
+    if invalid != "missing-revision":
+        args.extend(["--preexisting-code-revision", "fixture-code"])
+    monkeypatch.setattr(sys, "argv", args)
 
-    with pytest.raises(RuntimeError, match="inference.*does not match"):
-        matrix.main()
+    if invalid == "missing-revision":
+        with pytest.raises(SystemExit) as error:
+            matrix.main()
+        assert error.value.code == 2
+        assert "--preexisting-code-revision is required" in capsys.readouterr().err
+    else:
+        message = "inference.*does not match" if invalid == "inference" else "cannot resume incomplete"
+        with pytest.raises(RuntimeError, match=message):
+            matrix.main()
 
     assert not calls
     assert not first.exists()
