@@ -205,12 +205,11 @@ def evaluate(
 def reuse_completed(
     name: str,
     records: list[dict],
-    predictor,
     destination: Path,
     *,
-    inference: dict,
+    return_components: bool,
 ) -> dict:
-    """Load and validate one completed dataset from an interrupted matrix run."""
+    """Validate saved inputs and outputs before loading a model for resume."""
 
     report_path = destination / "report.json"
     if not report_path.is_file():
@@ -220,7 +219,7 @@ def reuse_completed(
         )
     report = read_json(report_path)
     expected_questions = sum(len(record["questions"]) for record in records)
-    expected_components = {"choice", "native"} if predictor.return_components else {"choice"}
+    expected_components = {"choice", "native"} if return_components else {"choice"}
     actual_components = set(report.get("components", {}))
     if (
         report.get("dataset") != name
@@ -243,11 +242,6 @@ def reuse_completed(
         raise RuntimeError(
             f"completed report has no inference provenance: {report_path}; "
             "rerun evaluation in a new output directory"
-        )
-    if report["inference"] != inference:
-        raise RuntimeError(
-            f"completed report inference provenance does not match requested resume: {destination}; "
-            "use the original model and inference settings or rerun evaluation in a new output directory"
         )
     for component in expected_components:
         rows_path = destination / f"{component}-rows.json"
@@ -359,6 +353,18 @@ def main() -> None:
         "jevjudge_test_sha256": digest(args.jevjudge / "test.jsonl"),
         "jevjudge_manifest_sha256": digest(args.jevjudge / "manifest.json"),
     }
+    completed = {}
+    if args.resume:
+        # Reject unusable reports before allocating model weights or GPU memory.
+        for name, records in {**parity_datasets, **heldout_datasets}.items():
+            destination = args.out / name
+            if destination.exists():
+                if not args.preexisting_code_revision:
+                    parser.error("--preexisting-code-revision is required when reports are reused")
+                completed[name] = reuse_completed(
+                    name, records, destination, return_components=bool(args.checkpoint),
+                )
+
     options = LoadOptions(
         dtype={"fp32": torch.float32, "bf16": torch.bfloat16}[args.dtype],
         merge=False,
@@ -409,17 +415,14 @@ def main() -> None:
     current_code_revision = _code_revision()
     dataset_code_revisions = {}
     reused_datasets = []
-    completed = {}
-    if args.resume:
-        # Validate every reused panel before producing any new results.
-        for name, records in {**parity_datasets, **heldout_datasets}.items():
-            destination = args.out / name
-            if destination.exists():
-                if not args.preexisting_code_revision:
-                    parser.error("--preexisting-code-revision is required when reports are reused")
-                completed[name] = reuse_completed(
-                    name, records, predictor, destination, inference=inference,
-                )
+    # Resolved model provenance still requires loading, even when every panel is
+    # complete. Check all reports before inference or replacing the final manifest.
+    for name, report in completed.items():
+        if report["inference"] != inference:
+            raise RuntimeError(
+                f"completed report inference provenance does not match requested resume: {args.out / name}; "
+                "use the original model and inference settings or rerun evaluation in a new output directory"
+            )
 
     def run_dataset(name: str, records: list[dict]) -> dict:
         destination = args.out / name

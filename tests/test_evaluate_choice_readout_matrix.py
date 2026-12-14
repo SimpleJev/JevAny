@@ -162,11 +162,13 @@ def test_reuse_completed_validates_report_and_component_rows(tmp_path):
     expected = evaluate("typed_test", [record], predictor, destination, inference=INFERENCE)
     owner = type("Predictor", (), {"return_components": False})()
 
-    assert reuse_completed("typed_test", [record], owner, destination, inference=INFERENCE) == expected
+    assert reuse_completed(
+        "typed_test", [record], destination, return_components=owner.return_components,
+    ) == expected
 
     (destination / "choice-rows.json").unlink()
     with pytest.raises(RuntimeError, match="missing or incomplete"):
-        reuse_completed("typed_test", [record], owner, destination, inference=INFERENCE)
+        reuse_completed("typed_test", [record], destination, return_components=owner.return_components)
 
 
 @pytest.fixture(params=[False, True], ids=["base", "checkpoint"])
@@ -199,7 +201,9 @@ def completed_dataset(request, tmp_path):
 def test_reuse_accepts_identical_inputs_loaded_again(completed_dataset):
     records, owner, destination, report = completed_dataset
     reloaded = json.loads(json.dumps(records))
-    assert reuse_completed("typed_test", reloaded, owner, destination, inference=INFERENCE) == report
+    assert reuse_completed(
+        "typed_test", reloaded, destination, return_components=owner.return_components,
+    ) == report
 
 
 @pytest.mark.parametrize("change", [
@@ -230,7 +234,7 @@ def test_reuse_rejects_changed_inputs_with_unchanged_counts(completed_dataset, c
         question["criteria"] = dict(reversed(question["criteria"].items()))
 
     with pytest.raises(RuntimeError, match="input fingerprint"):
-        reuse_completed("typed_test", changed, owner, destination, inference=INFERENCE)
+        reuse_completed("typed_test", changed, destination, return_components=owner.return_components)
     assert read_json(destination / "report.json") == report
 
 
@@ -239,7 +243,7 @@ def test_reuse_rejects_legacy_reports_without_input_fingerprint(completed_datase
     report.pop("records_sha256", None)
     write_json(destination / "report.json", report)
     with pytest.raises(RuntimeError, match="no input fingerprint.*new output directory"):
-        reuse_completed("typed_test", records, owner, destination, inference=INFERENCE)
+        reuse_completed("typed_test", records, destination, return_components=owner.return_components)
 
 
 @pytest.fixture
@@ -480,6 +484,10 @@ def test_matrix_resume_rejects_changed_labels_without_replacing_results(
         *sys.argv, "--resume", "--preexisting-code-revision", "fixture-code",
     ])
 
+    def forbidden(**_kwargs):
+        pytest.fail("changed resume inputs reached model loading")
+
+    monkeypatch.setattr(matrix, "LetterReadoutPredictor", forbidden)
     with pytest.raises(RuntimeError, match="input fingerprint"):
         matrix.main()
     assert not calls
@@ -681,6 +689,86 @@ def test_matrix_resume_validates_later_reports_before_new_inference(
     assert not calls
     assert not first.exists()
     assert _matrix_files(output) == original
+
+
+@pytest.mark.parametrize("invalid,message", [
+    ("missing-revision", "--preexisting-code-revision is required"),
+    ("incomplete", "cannot resume incomplete"),
+    ("wrong-dataset", "does not match requested resume dataset"),
+    ("missing-component", "does not match requested resume dataset"),
+    ("missing-input-fingerprint", "no input fingerprint"),
+    ("changed-input-fingerprint", "input fingerprint does not match"),
+    ("missing-inference", "no inference provenance"),
+    ("missing-rows", "rows are missing or incomplete"),
+    ("truncated-rows", "rows are missing or incomplete"),
+])
+def test_matrix_resume_rejects_invalid_reports_before_model_loading(
+    matrix_cli, matrix_predictor, monkeypatch, capsys, invalid, message,
+):
+    output, _ = matrix_cli
+    matrix.main()
+    first = output / "jevbench_public"
+    for path in first.iterdir():
+        path.unlink()
+    first.rmdir()
+    destination = output / "jevjudge_text"
+    report_path = destination / "report.json"
+    report = read_json(report_path)
+    if invalid == "incomplete":
+        report_path.unlink()
+    elif invalid == "missing-rows":
+        (destination / "choice-rows.json").unlink()
+    elif invalid == "truncated-rows":
+        write_json(destination / "choice-rows.json", [])
+    else:
+        if invalid == "wrong-dataset":
+            report["dataset"] = "unrelated-dataset"
+        elif invalid == "missing-component":
+            report["components"].pop("choice")
+        elif invalid == "missing-input-fingerprint":
+            report.pop("records_sha256")
+        elif invalid == "changed-input-fingerprint":
+            report["records_sha256"] = "different-inputs"
+        elif invalid == "missing-inference":
+            report.pop("inference")
+        write_json(report_path, report)
+    original = _matrix_files(output)
+    args = [*sys.argv, "--resume"]
+    if invalid != "missing-revision":
+        args.extend(["--preexisting-code-revision", "fixture-code"])
+    monkeypatch.setattr(sys, "argv", args)
+
+    def forbidden(**_kwargs):
+        pytest.fail("invalid resume report reached model loading")
+
+    monkeypatch.setattr(matrix, "LetterReadoutPredictor", forbidden)
+    if invalid == "missing-revision":
+        with pytest.raises(SystemExit) as error:
+            matrix.main()
+        assert error.value.code == 2
+        assert message in capsys.readouterr().err
+    else:
+        with pytest.raises(RuntimeError, match=message):
+            matrix.main()
+
+    assert not first.exists()
+    assert _matrix_files(output) == original
+
+
+def test_matrix_resumes_empty_output_without_a_preexisting_revision(
+    matrix_cli, matrix_predictor, monkeypatch,
+):
+    output, _ = matrix_cli
+    _, calls, _ = matrix_predictor
+    output.mkdir()
+    monkeypatch.setattr(sys, "argv", [*sys.argv, "--resume"])
+
+    matrix.main()
+
+    assert calls == ["jevbench", "transfer-dev", "transfer-test", "typed", "judge-text"]
+    manifest = read_json(output / "manifest.json")
+    assert manifest["protocol"]["resume"]["reused_datasets"] == []
+    assert set(manifest["protocol"]["resume"]["dataset_code_revisions"].values()) == {"fixture-code"}
 
 
 def test_matrix_resumes_interrupted_run_without_a_final_manifest(
