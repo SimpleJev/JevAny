@@ -414,7 +414,13 @@ def test_matrix_rejects_corrupt_suite_before_model_loading(
 
 
 @pytest.mark.parametrize("matrix_cli", ["checkpoint"], indirect=True)
-def test_matrix_checks_native_parity_before_heldout_inference(matrix_cli, monkeypatch):
+@pytest.mark.parametrize("dataset,identifier,expected_calls", [
+    ("jevbench_public", "jevbench", ["jevbench"]),
+    ("transfer_calibration", "transfer-dev", ["jevbench", "transfer-dev"]),
+])
+def test_matrix_checks_native_parity_before_next_dataset(
+    matrix_cli, monkeypatch, dataset, identifier, expected_calls,
+):
     output, _ = matrix_cli
     calls = []
 
@@ -428,20 +434,27 @@ def test_matrix_checks_native_parity_before_heldout_inference(matrix_cli, monkey
 
         def __call__(self, record):
             calls.append(record["_meta"]["id"])
+            native = {"a": 0.25, "b": 0.75} if record["_meta"]["id"] == identifier else {
+                "a": 0.75, "b": 0.25,
+            }
             return {
                 "component_probabilities": {
                     "choice": {"q": {"a": 0.75, "b": 0.25}},
-                    "native": {"q": {"a": 0.25, "b": 0.75}},
+                    "native": {"q": native},
                 },
                 "latency_ms": 1.0,
                 "input_tokens": 4,
             }
 
     monkeypatch.setattr(matrix, "LetterReadoutPredictor", Predictor)
-    with pytest.raises(RuntimeError, match="jevbench_public native parity failed"):
+    with pytest.raises(RuntimeError, match=f"{dataset} native parity failed: expected 1, got 0"):
         matrix.main()
-    assert calls == ["jevbench", "transfer-dev"]
-    assert not (output / "transfer_test").exists()
+    assert calls == expected_calls
+    assert read_json(output / dataset / "report.json")["components"]["native"]["clean"]["acc"] == 0
+    expected_directories = {"jevbench_public"}
+    if dataset == "transfer_calibration":
+        expected_directories.add("transfer_calibration")
+    assert {path.name for path in output.iterdir()} == expected_directories
     assert not (output / "manifest.json").exists()
 
 
@@ -532,6 +545,85 @@ def matrix_predictor(matrix_cli, tmp_path, monkeypatch):
 
 def _matrix_files(output):
     return {path.relative_to(output): path.read_bytes() for path in output.rglob("*") if path.is_file()}
+
+
+@pytest.mark.parametrize("matrix_cli", ["checkpoint"], indirect=True)
+@pytest.mark.parametrize("dataset,flag,other", [
+    ("jevbench_public", "--expected-jevbench-native-correct", "transfer_calibration"),
+    ("transfer_calibration", "--expected-transfer-native-correct", "jevbench_public"),
+])
+@pytest.mark.parametrize("partial", [False, True], ids=["complete", "partial"])
+def test_matrix_resume_checks_native_parity_before_model_loading(
+    matrix_cli, matrix_predictor, monkeypatch, dataset, flag, other, partial,
+):
+    output, _ = matrix_cli
+    _, calls, _ = matrix_predictor
+    matrix.main()
+    if partial:
+        (output / other).rename(output.parent / f"retained-{other}")
+    original = _matrix_files(output)
+    calls.clear()
+    args = [*sys.argv, "--resume", "--preexisting-code-revision", "fixture-code"]
+    args[args.index(flag) + 1] = "0"
+    monkeypatch.setattr(sys, "argv", args)
+
+    def forbidden(**_kwargs):
+        pytest.fail("failed native parity reached model loading")
+
+    monkeypatch.setattr(matrix, "LetterReadoutPredictor", forbidden)
+    with pytest.raises(RuntimeError, match=f"{dataset} native parity failed: expected 0, got 1"):
+        matrix.main()
+
+    assert not calls
+    assert _matrix_files(output) == original
+    if partial:
+        assert not (output / other).exists()
+
+
+@pytest.mark.parametrize("matrix_cli", ["checkpoint"], indirect=True)
+@pytest.mark.parametrize("expected", [None, "0"], ids=["no-assertion", "zero-correct"])
+def test_matrix_accepts_optional_native_parity_on_new_and_reused_reports(
+    matrix_cli, matrix_predictor, monkeypatch, expected,
+):
+    output, _ = matrix_cli
+    predictor, calls, _ = matrix_predictor
+    predict = predictor.__call__
+
+    def wrong_native(self, record):
+        result = predict(self, record)
+        result["component_probabilities"]["native"] = {"q": {"a": 0.25, "b": 0.75}}
+        return result
+
+    monkeypatch.setattr(predictor, "__call__", wrong_native)
+    args = list(sys.argv)
+    for flag in ("--expected-jevbench-native-correct", "--expected-transfer-native-correct"):
+        index = args.index(flag)
+        if expected is None:
+            del args[index:index + 2]
+        else:
+            args[index + 1] = expected
+    monkeypatch.setattr(sys, "argv", args)
+
+    matrix.main()
+
+    assert calls == ["jevbench", "transfer-dev", "transfer-test", "typed", "judge-text"]
+    manifest = read_json(output / "manifest.json")
+    assert all(report["components"]["native"]["clean"]["acc"] == 0
+               for report in manifest["reports"].values())
+    saved = {path: content for path, content in _matrix_files(output).items()
+             if path.name != "manifest.json"}
+    calls.clear()
+    monkeypatch.setattr(sys, "argv", [
+        *args, "--resume", "--preexisting-code-revision", "fixture-code",
+    ])
+
+    matrix.main()
+
+    assert not calls
+    resumed = read_json(output / "manifest.json")
+    assert resumed["reports"] == manifest["reports"]
+    assert set(resumed["protocol"]["resume"]["reused_datasets"]) == set(manifest["reports"])
+    assert all((output / path).read_bytes() == content for path, content in saved.items())
 
 
 @pytest.mark.parametrize("flag,value", [

@@ -250,9 +250,15 @@ def reuse_completed(
     return report
 
 
-def _correct(report: dict, component: str) -> int:
-    clean = report["components"][component]["clean"]
-    return round(clean["n"] * clean["acc"])
+def _check_native_parity(name: str, report: dict, expected: int | None) -> None:
+    if expected is None:
+        return
+    clean = report["components"]["native"]["clean"]
+    actual = round(clean["n"] * clean["acc"])
+    if actual != expected:
+        raise RuntimeError(
+            f"{name} native parity failed: expected {expected}, got {actual}"
+        )
 
 
 def _code_revision() -> str | None:
@@ -353,6 +359,10 @@ def main() -> None:
         "jevjudge_test_sha256": digest(args.jevjudge / "test.jsonl"),
         "jevjudge_manifest_sha256": digest(args.jevjudge / "manifest.json"),
     }
+    expected_native_correct = {
+        "jevbench_public": args.expected_jevbench_native_correct,
+        "transfer_calibration": args.expected_transfer_native_correct,
+    }
     completed = {}
     if args.resume:
         # Reject unusable reports before allocating model weights or GPU memory.
@@ -364,6 +374,7 @@ def main() -> None:
                 completed[name] = reuse_completed(
                     name, records, destination, return_components=bool(args.checkpoint),
                 )
+                _check_native_parity(name, completed[name], expected_native_correct.get(name))
 
     options = LoadOptions(
         dtype={"fp32": torch.float32, "bf16": torch.bfloat16}[args.dtype],
@@ -431,6 +442,7 @@ def main() -> None:
             dataset_code_revisions[name] = args.preexisting_code_revision
             return completed[name]
         report = evaluate(name, records, predictor, destination, inference=inference)
+        _check_native_parity(name, report, expected_native_correct.get(name))
         dataset_code_revisions[name] = current_code_revision
         return report
 
@@ -438,18 +450,6 @@ def main() -> None:
         name: run_dataset(name, records)
         for name, records in parity_datasets.items()
     }
-    if args.checkpoint:
-        checks = (
-            ("jevbench_public", args.expected_jevbench_native_correct),
-            ("transfer_calibration", args.expected_transfer_native_correct),
-        )
-        for dataset, expected in checks:
-            if expected is not None:
-                actual = _correct(reports[dataset], "native")
-                if actual != expected:
-                    raise RuntimeError(
-                        f"{dataset} native parity failed: expected {expected}, got {actual}"
-                    )
     reports.update({
         name: run_dataset(name, records)
         for name, records in heldout_datasets.items()
