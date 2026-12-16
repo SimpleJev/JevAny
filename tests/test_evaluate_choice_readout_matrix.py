@@ -138,6 +138,18 @@ def test_evaluate_base_only_result_saves_choice_component(tmp_path):
     assert set(prediction["component_probabilities"]) == {"choice"}
 
 
+def test_evaluate_rejects_empty_dataset_without_creating_output(tmp_path):
+    destination = tmp_path / "empty"
+
+    def forbidden(_record):
+        pytest.fail("empty dataset reached inference")
+
+    with pytest.raises(ValueError, match="typed_test: evaluation dataset is empty"):
+        evaluate("typed_test", [], forbidden, destination, inference=INFERENCE)
+
+    assert not destination.exists()
+
+
 def test_reuse_completed_validates_report_and_component_rows(tmp_path):
     destination = tmp_path / "typed_test"
     record = {
@@ -545,6 +557,74 @@ def matrix_predictor(matrix_cli, tmp_path, monkeypatch):
 
 def _matrix_files(output):
     return {path.relative_to(output): path.read_bytes() for path in output.rglob("*") if path.is_file()}
+
+
+@pytest.mark.parametrize("suite,split,panel", [
+    ("jevbench", "development", "jevbench_public"),
+    ("transfer", "development", "transfer_calibration"),
+    ("transfer", "test", "transfer_test"),
+    ("typed", "test", "typed_test"),
+    ("jevjudge", "test", "jevjudge_text"),
+    ("jevjudge", "no-text", "jevjudge_text"),
+])
+def test_matrix_rejects_empty_panels_before_model_loading(
+    matrix_inputs, matrix_cli, matrix_predictor, monkeypatch, suite, split, panel,
+):
+    paths, _, _, _ = matrix_inputs
+    output, _ = matrix_cli
+    predictor, calls, _ = matrix_predictor
+    loaded = []
+
+    def track_loading(**kwargs):
+        loaded.append(True)
+        return predictor(**kwargs)
+
+    monkeypatch.setattr(matrix, "LetterReadoutPredictor", track_loading)
+    if suite == "typed":
+        path = paths[suite] / "all" / "test-00000-of-00001.parquet"
+        pq.write_table(pq.read_table(path).slice(0, 0), path)
+    else:
+        path = paths[suite] / f"{'test' if split == 'no-text' else split}.jsonl"
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        rows = [row for row in rows if row["_meta"]["modality"] != "text"] if split == "no-text" else []
+        write_jsonl(path, rows)
+        manifest_path = paths[suite] / "manifest.json"
+        manifest = read_json(manifest_path)
+        manifest["files"][path.name] = {"sha256": digest(path), "records": len(rows)}
+        write_json(manifest_path, manifest)
+
+    with pytest.raises(ValueError, match=f"{panel}: evaluation dataset is empty"):
+        matrix.main()
+
+    assert not loaded
+    assert not calls
+    assert not list(output.iterdir())
+
+
+def test_matrix_resume_rejects_empty_panel_without_replacing_results(
+    matrix_inputs, matrix_cli, matrix_predictor, monkeypatch,
+):
+    paths, _, _, _ = matrix_inputs
+    output, _ = matrix_cli
+    _, calls, _ = matrix_predictor
+    matrix.main()
+    original = _matrix_files(output)
+    calls.clear()
+    path = paths["typed"] / "all" / "test-00000-of-00001.parquet"
+    pq.write_table(pq.read_table(path).slice(0, 0), path)
+    monkeypatch.setattr(sys, "argv", [
+        *sys.argv, "--resume", "--preexisting-code-revision", "fixture-code",
+    ])
+
+    def forbidden(**_kwargs):
+        pytest.fail("empty resume dataset reached model loading")
+
+    monkeypatch.setattr(matrix, "LetterReadoutPredictor", forbidden)
+    with pytest.raises(ValueError, match="typed_test: evaluation dataset is empty"):
+        matrix.main()
+
+    assert not calls
+    assert _matrix_files(output) == original
 
 
 @pytest.mark.parametrize("matrix_cli", ["checkpoint"], indirect=True)

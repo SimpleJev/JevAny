@@ -137,6 +137,8 @@ def _typed_soft_metrics(rows: list[dict], bins: int = 15) -> dict:
 def evaluate(
     name: str, records: list[dict], predictor, destination: Path, *, inference: dict,
 ) -> dict:
+    if not records:
+        raise ValueError(f"{name}: evaluation dataset is empty")
     # Bind reuse to ordered inputs, including labels, soft targets and metadata.
     records_sha256 = record_digest(records)
     inference = deepcopy(inference)
@@ -345,6 +347,9 @@ def main() -> None:
             if record["_meta"]["modality"] == "text"
         ],
     }
+    for name, records in {**parity_datasets, **heldout_datasets}.items():
+        if not records:
+            raise ValueError(f"{name}: evaluation dataset is empty")
     typed_manifest = read_json(args.typed / ".hf-fetch.json")
     dataset_provenance = {
         "jevbench_development_sha256": digest(args.jevbench / "development.jsonl"),
