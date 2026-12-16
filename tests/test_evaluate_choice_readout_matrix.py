@@ -601,13 +601,29 @@ def test_matrix_rejects_empty_panels_before_model_loading(
     assert not list(output.iterdir())
 
 
+@pytest.mark.parametrize("partial", [False, True], ids=["complete", "partial"])
 def test_matrix_resume_rejects_empty_panel_without_replacing_results(
-    matrix_inputs, matrix_cli, matrix_predictor, monkeypatch,
+    matrix_inputs, matrix_cli, matrix_predictor, monkeypatch, partial,
 ):
     paths, _, _, _ = matrix_inputs
     output, _ = matrix_cli
     _, calls, _ = matrix_predictor
-    matrix.main()
+    if partial:
+        evaluate_panel = matrix.evaluate
+
+        def interrupt(name, *args, **kwargs):
+            if name == "typed_test":
+                raise RuntimeError("interrupted before typed_test")
+            return evaluate_panel(name, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(matrix, "evaluate", interrupt)
+            with pytest.raises(RuntimeError, match="interrupted before typed_test"):
+                matrix.main()
+        assert not (output / "typed_test").exists()
+        assert not (output / "manifest.json").exists()
+    else:
+        matrix.main()
     original = _matrix_files(output)
     calls.clear()
     path = paths["typed"] / "all" / "test-00000-of-00001.parquet"
