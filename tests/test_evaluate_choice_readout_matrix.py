@@ -943,6 +943,120 @@ def test_matrix_resume_rejects_invalid_reports_before_model_loading(
     assert _matrix_files(output) == original
 
 
+@pytest.mark.parametrize("matrix_cli,filename", [
+    ("base", "report.json"), ("base", "choice-rows.json"),
+    ("checkpoint", "report.json"), ("checkpoint", "choice-rows.json"),
+    ("checkpoint", "native-rows.json"),
+], indirect=["matrix_cli"])
+@pytest.mark.parametrize("damage", ["truncated", "invalid-encoding", "wrong-shape", "null"])
+def test_matrix_resume_identifies_malformed_result_before_model_loading(
+    matrix_cli, matrix_predictor, monkeypatch, filename, damage,
+):
+    output, _ = matrix_cli
+    matrix.main()
+    first = output / "jevbench_public"
+    for path in first.iterdir():
+        path.unlink()
+    first.rmdir()
+    destination = output / "jevjudge_text"
+    damaged = destination / filename
+    if damage == "truncated":
+        damaged.write_text('{"unfinished":')
+    elif damage == "invalid-encoding":
+        damaged.write_bytes(b"\xff")
+    elif damage == "wrong-shape":
+        # A one-key object has the expected row count but is not a row array.
+        write_json(damaged, [] if filename == "report.json" else {"wrong": 0})
+    else:
+        write_json(damaged, None)
+    original = _matrix_files(output)
+    monkeypatch.setattr(sys, "argv", [
+        *sys.argv, "--resume", "--preexisting-code-revision", "fixture-code",
+    ])
+
+    def forbidden(**_kwargs):
+        pytest.fail("malformed resume result reached model loading")
+
+    monkeypatch.setattr(matrix, "LetterReadoutPredictor", forbidden)
+    with pytest.raises(RuntimeError) as error:
+        matrix.main()
+
+    assert str(damaged) in str(error.value)
+    assert f"preserve or move {destination} aside before retrying" in str(error.value)
+    if damage in ("truncated", "invalid-encoding"):
+        assert isinstance(error.value.__cause__, ValueError)
+    else:
+        kind = "object" if filename == "report.json" else "array"
+        assert f"expected a JSON {kind}" in str(error.value)
+    assert not first.exists()
+    assert _matrix_files(output) == original
+
+
+@pytest.mark.parametrize("matrix_cli", ["checkpoint"], indirect=True)
+@pytest.mark.parametrize("filename", ["report.json", "choice-rows.json", "native-rows.json"])
+def test_matrix_resume_identifies_result_read_error(
+    matrix_cli, matrix_predictor, monkeypatch, filename,
+):
+    output, _ = matrix_cli
+    matrix.main()
+    unreadable = output / "jevjudge_text" / filename
+    original = _matrix_files(output)
+    read = matrix.read_json
+
+    def fail_read(path):
+        if path == unreadable:
+            raise PermissionError("fixture file access denied")
+        return read(path)
+
+    def forbidden(**_kwargs):
+        pytest.fail("unreadable resume result reached model loading")
+
+    monkeypatch.setattr(matrix, "read_json", fail_read)
+    monkeypatch.setattr(matrix, "LetterReadoutPredictor", forbidden)
+    monkeypatch.setattr(sys, "argv", [
+        *sys.argv, "--resume", "--preexisting-code-revision", "fixture-code",
+    ])
+    with pytest.raises(RuntimeError) as error:
+        matrix.main()
+
+    assert str(unreadable) in str(error.value)
+    assert isinstance(error.value.__cause__, PermissionError)
+    assert _matrix_files(output) == original
+
+
+def test_matrix_resumes_after_preserving_malformed_panel(
+    matrix_cli, matrix_predictor, monkeypatch,
+):
+    output, _ = matrix_cli
+    _, calls, _ = matrix_predictor
+    matrix.main()
+    expected = read_json(output / "manifest.json")
+    destination = output / "jevjudge_text"
+    (destination / "report.json").write_text('{"unfinished":')
+    damaged = _matrix_files(destination)
+    monkeypatch.setattr(sys, "argv", [
+        *sys.argv, "--resume", "--preexisting-code-revision", "fixture-code",
+    ])
+    with pytest.raises(RuntimeError, match="cannot resume unreadable result"):
+        matrix.main()
+
+    preserved = output.parent / "preserved-jevjudge"
+    destination.rename(preserved)
+    unchanged = {path: data for path, data in _matrix_files(output).items()
+                 if path.name != "manifest.json"}
+    calls.clear()
+    matrix.main()
+
+    assert calls == ["judge-text"]
+    assert _matrix_files(preserved) == damaged
+    assert all(_matrix_files(output)[path] == data for path, data in unchanged.items())
+    resumed = read_json(output / "manifest.json")
+    assert set(resumed["protocol"]["resume"]["reused_datasets"]) == set(expected["reports"]) - {
+        "jevjudge_text",
+    }
+    assert resumed["reports"]["jevjudge_text"]["components"] == expected["reports"]["jevjudge_text"]["components"]
+
+
 def test_matrix_resumes_empty_output_without_a_preexisting_revision(
     matrix_cli, matrix_predictor, monkeypatch,
 ):

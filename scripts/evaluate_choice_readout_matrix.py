@@ -204,6 +204,20 @@ def evaluate(
     return report
 
 
+def _read_completed_json(path: Path, expected_type: type[dict] | type[list]) -> dict | list:
+    recovery = f"preserve or move {path.parent} aside before retrying"
+    try:
+        value = read_json(path)
+    except (OSError, ValueError) as error:
+        raise RuntimeError(f"cannot resume unreadable result: {path}; {recovery}") from error
+    if not isinstance(value, expected_type):
+        kind = "object" if expected_type is dict else "array"
+        raise RuntimeError(
+            f"cannot resume invalid result: {path}; expected a JSON {kind}; {recovery}"
+        )
+    return value
+
+
 def reuse_completed(
     name: str,
     records: list[dict],
@@ -219,7 +233,7 @@ def reuse_completed(
             f"cannot resume incomplete dataset directory: {destination}; preserve or "
             "move that directory aside before retrying"
         )
-    report = read_json(report_path)
+    report = _read_completed_json(report_path, dict)
     expected_questions = sum(len(record["questions"]) for record in records)
     expected_components = {"choice", "native"} if return_components else {"choice"}
     actual_components = set(report.get("components", {}))
@@ -247,7 +261,8 @@ def reuse_completed(
         )
     for component in expected_components:
         rows_path = destination / f"{component}-rows.json"
-        if not rows_path.is_file() or len(read_json(rows_path)) != expected_questions:
+        if (not rows_path.is_file()
+                or len(_read_completed_json(rows_path, list)) != expected_questions):
             raise RuntimeError(f"completed component rows are missing or incomplete: {rows_path}")
     return report
 
