@@ -10,6 +10,40 @@ from jevany.train import main
 from test_backbones import make_base
 
 
+@pytest.mark.parametrize("header", [None, [], "unexpected", 1, True])
+@pytest.mark.parametrize("entrypoint", ["python", "cli"])
+def test_non_object_resume_metadata_fails_before_loading_models(
+    tmp_path, monkeypatch, capsys, header, entrypoint,
+):
+    from jevany.cli import main as cli
+    from jevany.training import train
+
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.mkdir()
+    metadata = checkpoint / "trainer_state.json"
+    metadata.write_text(json.dumps(header), encoding="utf-8")
+    original = metadata.read_bytes()
+    output = tmp_path / "resumed"
+
+    def unexpected_load(*args, **kwargs):
+        pytest.fail("invalid resume metadata reached checkpoint loading")
+
+    monkeypatch.setattr("jevany.train.Checkpoint", unexpected_load)
+    if entrypoint == "python":
+        config = tmp_path / "resume.toml"
+        config.write_text(f"resume = {json.dumps(str(checkpoint))}\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="trainer_state.json: unsupported trainer state format") as error:
+            train(config, output_dir=output)
+        assert str(metadata) in str(error.value)
+    else:
+        with pytest.raises(SystemExit) as error:
+            cli(["train", "--resume", str(checkpoint), "--out", str(output)])
+        assert error.value.code == 2
+        assert f"{metadata}: unsupported trainer state format" in capsys.readouterr().err
+    assert metadata.read_bytes() == original
+    assert not output.exists()
+
+
 @pytest.mark.parametrize("objective", ["sft", "rlcr"])
 def test_checkpoint_cadence_and_each_unfinished_step_preserve_training(tmp_path, objective):
     base = tmp_path / "base"

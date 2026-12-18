@@ -27,7 +27,8 @@ def read_resume_config(directory: str | Path) -> dict:
         header = json.loads(filename.read_text())
     except (OSError, ValueError) as error:
         raise ValueError(f"{filename}: invalid trainer state metadata") from error
-    if header.get("version") != VERSION or not isinstance(header.get("args"), dict):
+    if (not isinstance(header, dict) or header.get("version") != VERSION
+            or not isinstance(header.get("args"), dict)):
         raise ValueError(f"{filename}: unsupported trainer state format")
     return header
 
