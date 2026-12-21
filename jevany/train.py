@@ -651,15 +651,16 @@ def preflight(a):
     if a.suite:
         inputs["suite"] = load_split(a.suite, "train")
         validate_training(inputs["suite"], manifest)
-    if a.eval_data:
-        from .data import _dataset_summary
+    if a.eval_data or a.eval_before_start or a.eval_every_steps:
         from .suite import semantic_hash
-        validation = load_records(a.eval_data)
-        _dataset_summary(validation, a.eval_data)
         training = inputs["data"] if a.data else inputs["suite"]
         training_keys = {semantic_hash(record) for record in training}
         if a.replay:
             training_keys.update(semantic_hash(record) for record in inputs["suite"])
+    if a.eval_data:
+        from .data import _dataset_summary
+        validation = load_records(a.eval_data)
+        _dataset_summary(validation, a.eval_data)
         if any(semantic_hash(record) in training_keys for record in validation):
             raise ValueError("--eval_data overlaps training data; use a separate held-out JSONL file")
     if a.eval_before_start or a.eval_every_steps:
@@ -670,8 +671,12 @@ def preflight(a):
             if not Path(directory).is_dir():
                 raise ValueError(f"evaluation suite must be a directory containing manifest.json: {directory}")
             for split in splits:
-                if not load_split(directory, split):
+                records = load_split(directory, split)
+                if not records:
                     raise ValueError(f"empty evaluation partition: {directory}/{split}.jsonl")
+                if any(semantic_hash(record) in training_keys for record in records):
+                    raise ValueError(f"{Path(directory) / f'{split}.jsonl'} overlaps training data; "
+                                     "use a separate held-out evaluation partition")
     return manifest, data_summary, inputs
 
 
