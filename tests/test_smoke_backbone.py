@@ -48,6 +48,8 @@ def test_sft_rlcr_and_serving_smoke(tmp_path, family, legacy):
                      "--init-from", str(tmp_path / "sft/checkpoint")])
         for stage in ("sft", "rlcr"):
             report = json.loads((tmp_path / stage / "smoke.json").read_text())
+            config = json.loads((tmp_path / stage / "checkpoint/training_config.json").read_text())
+            assert config["args"]["allow_eval_overlap"] is True
             assert report["passed"]
             assert report["objective"] == stage
             assert report["training_dtype"] == "fp32"

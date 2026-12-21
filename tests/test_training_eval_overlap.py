@@ -114,6 +114,49 @@ def test_unused_evaluation_suites_do_not_block_training(evaluation_inputs, tmp_p
     assert not output.exists()
 
 
+@pytest.mark.parametrize("panel", ["suite", "data", "transfer"])
+@pytest.mark.parametrize("allow_overlap", [False, True])
+def test_training_overlap_requires_an_explicit_diagnostic_opt_in(
+    evaluation_inputs, tmp_path, panel, allow_overlap,
+):
+    data, suite, transfer, training = evaluation_inputs
+    output = tmp_path / "run"
+    args = ["--data", str(data), "--out", str(output), "--eval-every-steps", "1", "--dry-run"]
+    if panel == "suite":
+        write_partition(suite, "calibration", training[:1])
+        args += ["--eval-suite", str(suite)]
+    else:
+        args += ["--eval-data", str(data if panel == "data" else suite / "development.jsonl")]
+        if panel == "transfer":
+            write_partition(transfer, "development", training[:1])
+            args += ["--eval-transfer-suite", str(transfer)]
+    if allow_overlap:
+        args.append("--allow-eval-overlap")
+        assert main(args) == output
+    else:
+        with pytest.raises(ValueError, match="overlaps training data"):
+            main(args)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("invalid", ["empty", "checksum"])
+def test_overlap_opt_in_preserves_evaluation_suite_validation(evaluation_inputs, tmp_path, invalid):
+    _, suite, _, _ = evaluation_inputs
+    if invalid == "empty":
+        write_partition(suite, "calibration", [])
+        message = "empty evaluation partition"
+    else:
+        with (suite / "calibration.jsonl").open("a") as stream:
+            stream.write("\n")
+        message = "suite checksum mismatch"
+    output = tmp_path / "run"
+    args = training_args(evaluation_inputs, output, "custom")
+
+    with pytest.raises(ValueError, match=message):
+        main([*args, "--allow-eval-overlap", "--dry-run"])
+    assert not output.exists()
+
+
 def test_training_with_disjoint_evaluation_suites_saves_reports(evaluation_inputs, tiny_run, tmp_path):
     root, _, _ = tiny_run
     output = tmp_path / "run"

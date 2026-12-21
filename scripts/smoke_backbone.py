@@ -3,8 +3,8 @@
 Run from the repository root:
     python -m scripts.smoke_backbone --base Qwen/Qwen3.5-0.8B --out runs/smoke-qwen
 
-The evaluation probe intentionally reuses the tiny training fixture: this checks
-optimization and serialization, not generalization or task quality.
+The evaluation probe explicitly allows overlap with the tiny training fixture:
+this checks optimization and serialization, not generalization or task quality.
 """
 import argparse
 import gc
@@ -208,6 +208,7 @@ def main(argv: list[str] | None = None) -> None:
         "--checkpointing", "1", "--weight-decay", "0", "--seed", "17",
         "--p-none", "0", "--p-none-distract", "0", "--p-distract", "0",
         "--branch-mode", args.branch_mode, "--eval-suite", str(fixture),
+        "--allow-eval-overlap",
         "--eval-before-start", "--eval-every-steps", str(max(1, args.steps // 3)),
     ]
     if args.media:

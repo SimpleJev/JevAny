@@ -124,7 +124,7 @@ def test_lm_token_mode_does_not_require_a_pointer_head_dimension(tmp_path):
     assert parsed.head_dim == 0
 
 
-@pytest.mark.parametrize("setting", ["rlcr", "multimodal", "eval_before_start"])
+@pytest.mark.parametrize("setting", ["rlcr", "multimodal", "eval_before_start", "allow_eval_overlap"])
 def test_boolean_recipe_settings_can_be_disabled_from_the_cli(tmp_path, setting):
     recipe = tmp_path / "recipe.toml"
     recipe.write_text(f'{setting} = true\neval_suite = "evaluation"\n')

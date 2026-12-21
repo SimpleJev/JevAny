@@ -400,6 +400,8 @@ def parse_args(argv=None, *, parser_class=argparse.ArgumentParser):
     ap.add_argument("--eval_suite", default="", help="suite to score during training; defaults to --suite")
     ap.add_argument("--eval_data", default="", help="labelled validation JSONL, evaluated without temperature fitting")
     ap.add_argument("--eval_transfer_suite", default="", help="optional out-of-domain suite whose development split is scored with the fitted temperature")
+    ap.add_argument("--allow_eval_overlap", action=argparse.BooleanOptionalAction, default=False,
+                    help="allow training requests in evaluation for optimization diagnostics; results are not held-out")
     ap.add_argument("--checkpoint_every_steps", type=int, default=0, help="save every N optimizer steps, independently of evaluation; 0 saves only the final model")
     ap.add_argument("--early_stop_patience", type=int, default=0, help="stop after this many consecutive periodic evaluations without improvement; 0 disables")
     ap.add_argument("--early_stop_metric", choices=("development_acc", "development_nll", "transfer_acc", "transfer_nll"), default="development_acc")
@@ -651,7 +653,7 @@ def preflight(a):
     if a.suite:
         inputs["suite"] = load_split(a.suite, "train")
         validate_training(inputs["suite"], manifest)
-    if a.eval_data or a.eval_before_start or a.eval_every_steps:
+    if not a.allow_eval_overlap and (a.eval_data or a.eval_before_start or a.eval_every_steps):
         from .suite import semantic_hash
         training = inputs["data"] if a.data else inputs["suite"]
         training_keys = {semantic_hash(record) for record in training}
@@ -661,7 +663,7 @@ def preflight(a):
         from .data import _dataset_summary
         validation = load_records(a.eval_data)
         _dataset_summary(validation, a.eval_data)
-        if any(semantic_hash(record) in training_keys for record in validation):
+        if not a.allow_eval_overlap and any(semantic_hash(record) in training_keys for record in validation):
             raise ValueError("--eval_data overlaps training data; use a separate held-out JSONL file")
     if a.eval_before_start or a.eval_every_steps:
         for directory, splits in ((None if a.eval_data else a.eval_suite or a.suite, ("calibration", "development")),
@@ -674,7 +676,7 @@ def preflight(a):
                 records = load_split(directory, split)
                 if not records:
                     raise ValueError(f"empty evaluation partition: {directory}/{split}.jsonl")
-                if any(semantic_hash(record) in training_keys for record in records):
+                if not a.allow_eval_overlap and any(semantic_hash(record) in training_keys for record in records):
                     raise ValueError(f"{Path(directory) / f'{split}.jsonl'} overlaps training data; "
                                      "use a separate held-out evaluation partition")
     return manifest, data_summary, inputs
