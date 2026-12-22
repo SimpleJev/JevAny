@@ -187,6 +187,7 @@ For a frozen suite with a `manifest.json`, run `jevany data check-suite PATH`.
 It checks declared partitions' checksums and counts, labelled question validity,
 source restrictions, and overlap in decision content or group IDs across
 partitions. It reports the partitions checked and any skipped partition.
+Local media paths must point to files; remote media are not fetched.
 The locked test partition is not read unless you pass `--allow-test`, so
 train/test overlap is checked only with that flag.
 A suite containing only the locked test partition requires that flag.
