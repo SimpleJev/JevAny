@@ -227,6 +227,8 @@ def test_suite_overlap_uses_media_and_preserves_group_checks(tmp_path, overlap):
     if overlap == "group":
         development["_meta"]["group_id"] = "train"
     root = make_suite(tmp_path, {"train": [train], "development": [development]})
+    for name in ("a.png", "b.png"):
+        (root / name).write_bytes(b"fixture")
     before = {path.name: path.read_bytes() for path in root.iterdir()}
 
     if overlap == "none":

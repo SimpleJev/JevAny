@@ -3,11 +3,10 @@
 """Read immutable JSONL suites and verify their manifests."""
 import hashlib
 import json
-from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from .data import EVAL_ONLY, materialize, resolve_media
+from .data import EVAL_ONLY, _dataset_summary, materialize, resolve_media
 
 ENCODING = "utf-8"
 SPLITS = ("train", "calibration", "development", "test")
@@ -110,7 +109,7 @@ def validate_training(records, manifest):
 
 
 def validate_suite(directory: str | Path, *, allow_test: bool = False) -> dict:
-    """Check declared partitions, labelled records, source restrictions and split overlap.
+    """Check partitions, labelled records, local media, sources and split overlap.
 
     The locked test partition is skipped unless explicitly requested. Content
     overlap uses the same label-free, media-aware hash as the public data builders;
@@ -142,7 +141,6 @@ def validate_suite(directory: str | Path, *, allow_test: bool = False) -> dict:
             if type(expected.get(field)) is not int or expected[field] < 0:
                 raise ValueError(f"{filename}: {field} must be a nonnegative integer")
         records = load_split(directory, split, allow_test=allow_test)
-        sources = Counter()
         for index, row in enumerate(records, start=1):
             try:
                 materialize(row)
@@ -154,7 +152,6 @@ def validate_suite(directory: str | Path, *, allow_test: bool = False) -> dict:
                     raise ValueError("_meta must contain non-empty source, id and group_id strings")
             except (KeyError, TypeError, ValueError) as error:
                 raise ValueError(f"{filename} record {index}: {error}") from error
-            sources[meta["source"]] += 1
             for kind, key, seen in (
                 ("decision text", semantic_hash(row), seen_text),
                 ("group", (meta["source"], meta["group_id"]), seen_groups),
@@ -164,10 +161,10 @@ def validate_suite(directory: str | Path, *, allow_test: bool = False) -> dict:
                     raise ValueError(f"{kind} overlap between {previous} and {split}: {meta['id']}")
         if split == "train":
             validate_training(records, manifest)
-        questions = sum(len(row["questions"]) for row in records)
-        if "questions" in expected and questions != expected["questions"]:
+        summary = _dataset_summary(records, directory / filename)
+        if "questions" in expected and summary["questions"] != expected["questions"]:
             raise ValueError(f"suite question count mismatch: {filename}")
-        partitions[split] = {"records": len(records), "questions": questions, "sources": dict(sources)}
+        partitions[split] = {key: summary[key] for key in ("records", "questions", "sources")}
     if not partitions:
         if skipped:
             raise ValueError("suite contains only a locked test partition; pass --allow-test to check it")

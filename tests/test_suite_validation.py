@@ -41,6 +41,68 @@ def test_suite_validates_records_and_optional_metadata(tmp_path):
     }, "skipped": []}
 
 
+@pytest.mark.parametrize("media_type", ["image", "video"])
+@pytest.mark.parametrize("asset_kind", ["missing-relative", "missing-absolute", "directory"])
+def test_suite_rejects_missing_or_non_file_local_media(tmp_path, media_type, asset_kind):
+    row = record("development")
+    asset = tmp_path / "missing" if asset_kind == "missing-absolute" else Path("asset")
+    row["media"] = [{"type": media_type, "uri": str(asset)}]
+    root = make_suite(tmp_path, splits=("development",), rows={"development": [row]})
+    if asset_kind == "directory":
+        (root / asset).mkdir()
+    before = {path.name: path.read_bytes() for path in root.iterdir() if path.is_file()}
+
+    with pytest.raises(ValueError, match=r"development\.jsonl: missing media file:") as error:
+        validate_suite(root)
+
+    assert str((root / asset).resolve()) in str(error.value)
+    assert {path.name: path.read_bytes() for path in root.iterdir() if path.is_file()} == before
+
+
+@pytest.mark.parametrize("media_type", ["image", "video"])
+@pytest.mark.parametrize("reference", ["relative", "absolute", "remote"])
+def test_suite_accepts_existing_local_media_and_remote_uris(tmp_path, monkeypatch, media_type, reference):
+    row = record("train")
+    asset = tmp_path / "asset"
+    if reference == "remote":
+        uri = "https://example.invalid/asset"
+    else:
+        asset.write_bytes(b"fixture")
+        uri = "../asset" if reference == "relative" else str(asset)
+    row["media"] = [{"type": media_type, "uri": uri}]
+    root = make_suite(tmp_path, splits=("train",), rows={"train": [row]})
+    monkeypatch.chdir(tmp_path.parent)
+
+    assert validate_suite(root) == {"partitions": {
+        "train": {"records": 1, "questions": 1, "sources": {"custom": 1}},
+    }, "skipped": []}
+
+
+def test_suite_missing_media_cli_error_identifies_partition_and_asset(tmp_path, capsys):
+    row = record("train")
+    row["media"] = [{"type": "image", "uri": "missing.png"}]
+    root = make_suite(tmp_path, splits=("train",), rows={"train": [row]})
+
+    with pytest.raises(SystemExit) as error:
+        main(["data", "check-suite", str(root)])
+
+    assert error.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert f"{root / 'train.jsonl'}: missing media file: {root / 'missing.png'}" in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_suite_checks_locked_test_media_only_with_opt_in(tmp_path):
+    test = record("test")
+    test["media"] = [{"type": "video", "uri": "missing.mp4"}]
+    root = make_suite(tmp_path, splits=("train", "test"), rows={"train": [record("train")], "test": [test]})
+
+    assert validate_suite(root)["skipped"] == ["test"]
+    with pytest.raises(ValueError, match=r"test\.jsonl: missing media file:"):
+        validate_suite(root, allow_test=True)
+
+
 @pytest.mark.parametrize("field,value,match", [
     ("sha256", "wrong", "checksum"), ("records", 2, "record count"),
     ("questions", 2, "question count"), ("records", True, "nonnegative integer"),
@@ -132,7 +194,10 @@ def test_test_only_suite_requires_opt_in_instead_of_checking_nothing(tmp_path):
 
 
 def test_suite_check_needs_no_model_dependencies(tmp_path):
-    root = make_suite(tmp_path)
+    row = record("train")
+    row["media"] = [{"type": "image", "uri": "asset.png"}]
+    root = make_suite(tmp_path, splits=("train",), rows={"train": [row]})
+    (root / "asset.png").write_bytes(b"fixture")
     script = """
 import sys
 class NoOptionalImports:

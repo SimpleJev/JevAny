@@ -200,7 +200,7 @@ def validate_dataset(path: str | Path) -> dict:
 
 
 def _dataset_summary(records: list[dict], path: str | Path) -> dict:
-    """Validate media and summarize records that already passed load_records."""
+    """Check local media and summarize already validated records."""
     missing = [item["uri"] for record in records for item in record.get("media", [])
                if "://" not in item["uri"] and not Path(item["uri"]).is_file()]
     if missing:
