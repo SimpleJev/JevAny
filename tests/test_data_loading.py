@@ -102,8 +102,11 @@ def test_valid_media_paths_survive_loading_and_materialization(tmp_path):
     assert validate_dataset(path)["records"] == 1
 
 
-@pytest.mark.parametrize("field", ["source", "id", "group_id"])
-@pytest.mark.parametrize("value", [None, "", False, 42, [], {}])
+@pytest.mark.parametrize("field,value", [
+    (field, value)
+    for field in ("source", "id", "group_id")
+    for value in (None, "", False, 1.5, [], {})
+] + [("source", 42)])
 def test_invalid_metadata_identifiers_report_physical_line(tmp_path, field, value):
     row = {"state": "evidence", "questions": {"q": {"type": "noul", "label": True}},
            "_meta": {field: value}}
@@ -137,7 +140,9 @@ def test_invalid_metadata_cli_error_identifies_file_line_and_field(tmp_path, cap
     None, {}, {"source": "tickets"}, {"id": "ticket/7"}, {"group_id": "conversation/2"},
     {"source": "tickets", "id": "ticket/7", "group_id": "conversation/2",
      "provenance": {"license": "CC0", "revision": 2}},
-], ids=["omitted", "empty", "source-only", "id-only", "group-only", "complete"])
+    {"id": 42}, {"group_id": 7}, {"id": 0, "group_id": 0}, {"id": -1, "group_id": -2},
+], ids=["omitted", "empty", "source-only", "id-only", "group-only", "complete",
+        "integer-id", "integer-group", "zero", "negative"])
 def test_metadata_defaults_and_custom_fields_are_preserved(tmp_path, metadata):
     row = {"state": "evidence", "questions": {"q": {"type": "noul", "label": True}}}
     if metadata is not None:
@@ -153,3 +158,18 @@ def test_metadata_defaults_and_custom_fields_are_preserved(tmp_path, metadata):
     assert record["_meta"]["row"] == 1
     assert validate_dataset(path)["records"] == 1
     assert path.read_text(encoding="utf-8") == content
+
+
+def test_integer_and_string_metadata_identifiers_remain_distinct(tmp_path):
+    rows = [
+        {"state": "evidence", "questions": {"q": {"type": "noul", "label": True}},
+         "_meta": {"id": identifier, "group_id": identifier}}
+        for identifier in (1, "1")
+    ]
+    path = tmp_path / "records.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+    records = load_records(path)
+
+    assert [(row["_meta"]["id"], row["_meta"]["group_id"]) for row in records] == [(1, 1), ("1", "1")]
+    assert validate_dataset(path)["records"] == 2

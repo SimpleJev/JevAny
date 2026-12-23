@@ -124,6 +124,12 @@ Conversion errors identify the input file and line.</p>
 <p>Training and frozen suites resolve relative paths against the JSONL directory. The HTTP server requires <code>JEVANY_MEDIA_ROOT</code> to enable media and accepts only local files inside that directory. Network URLs are rejected. File bytes, total request bytes, pixels, and declared video frames have configurable caps; videos without a declared frame count are rejected. Use a dedicated upload directory as the media root.</p>
 <h2 id="full-record">Full Record</h2>
 <p>See <a href="../files/examples/train.jsonl"><code>examples/train.jsonl</code></a>. <code>state</code> and <code>instructions</code> may be strings, objects, arrays, numbers, booleans, or null. Object field names are preserved as text labels. Every question should be answerable from the state and instructions alone.</p>
+<p>Custom JSONL records may include a <code>_meta</code> object. All three identifiers are
+optional: <code>source</code> defaults to <code>custom</code>, and <code>id</code> and <code>group_id</code> each default to
+<code>custom/&lt;line index&gt;</code>, counting every line from zero. If provided, <code>source</code> must
+be a non-empty string; <code>id</code> and <code>group_id</code> may be non-empty strings or integers.
+Values are not converted, so <code>1</code> and <code>"1"</code> are different identifiers.
+Frozen suites are stricter: <code>check-suite</code> requires all three as non-empty strings.</p>
 <p>When creating data:</p>
 <ul>
 <li>keep option keys stable and descriptions specific;</li>

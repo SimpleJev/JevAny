@@ -130,8 +130,15 @@ def load_records(path: str | Path, source: str = "custom") -> list[dict]:
                 if not isinstance(meta, dict):
                     raise ValueError("_meta must be an object")
                 for field in ("source", "id", "group_id"):
-                    if field in meta and (not isinstance(meta[field], str) or not meta[field]):
-                        raise ValueError(f"_meta.{field} must be a non-empty string")
+                    if field not in meta:
+                        continue
+                    value = meta[field]
+                    if isinstance(value, str) and value:
+                        continue
+                    if field != "source" and type(value) is int:
+                        continue
+                    expected = "a non-empty string" + (" or an integer" if field != "source" else "")
+                    raise ValueError(f"_meta.{field} must be {expected}")
             except (ValueError, TypeError, KeyError) as error:
                 raise ValueError(f"{path}:{index + 1}: {error}") from error
             resolve_media(record, Path(path).parent)

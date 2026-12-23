@@ -140,6 +140,13 @@ Training and frozen suites resolve relative paths against the JSONL directory. T
 
 See [`examples/train.jsonl`](../examples/train.jsonl). `state` and `instructions` may be strings, objects, arrays, numbers, booleans, or null. Object field names are preserved as text labels. Every question should be answerable from the state and instructions alone.
 
+Custom JSONL records may include a `_meta` object. All three identifiers are
+optional: `source` defaults to `custom`, and `id` and `group_id` each default to
+`custom/<line index>`, counting every line from zero. If provided, `source` must
+be a non-empty string; `id` and `group_id` may be non-empty strings or integers.
+Values are not converted, so `1` and `"1"` are different identifiers.
+Frozen suites are stricter: `check-suite` requires all three as non-empty strings.
+
 When creating data:
 
 - keep option keys stable and descriptions specific;
