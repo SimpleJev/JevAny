@@ -448,3 +448,24 @@ PR; for larger changes, open an issue to discuss the approach first.
 Read the [contribution guide](https://simplejev.org/JevAny/docs/contributing.html)
 for setup and development steps, or [browse the issues](https://github.com/SimpleJev/JevAny/issues)
 to find a place to start.
+
+## Citation
+
+If you use JevAny in your research, please cite:
+
+```bibtex
+@software{wei2026jevany,
+  title   = {JevAny},
+  author  = {Wei, Tianxin and Liu, Zhining and
+             Sheng, Huanxin and Bei, Yuanchen and
+             Lou, Ange and Ning, Xuying and
+             Zeng, Shenglai and Li, Zihao and
+             Zhao, Yanjun},
+  year    = {2026},
+  version = {0.3.0},
+  url     = {https://github.com/SimpleJev/JevAny}
+}
+```
+
+Tianxin Wei and Zhining Liu contributed equally. Please also cite the upstream
+projects listed in [ACKNOWLEDGEMENTS.md](ACKNOWLEDGEMENTS.md).
