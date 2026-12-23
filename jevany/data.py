@@ -126,8 +126,12 @@ def load_records(path: str | Path, source: str = "custom") -> list[dict]:
                         raise ValueError(f"question {question_id!r} has no label")
                     question.setdefault("src", f"{source}_{question.get('type', 'unknown')}")
                 materialize(record)
-                if not isinstance(record.get("_meta", {}), dict):
+                meta = record.get("_meta", {})
+                if not isinstance(meta, dict):
                     raise ValueError("_meta must be an object")
+                for field in ("source", "id", "group_id"):
+                    if field in meta and (not isinstance(meta[field], str) or not meta[field]):
+                        raise ValueError(f"_meta.{field} must be a non-empty string")
             except (ValueError, TypeError, KeyError) as error:
                 raise ValueError(f"{path}:{index + 1}: {error}") from error
             resolve_media(record, Path(path).parent)

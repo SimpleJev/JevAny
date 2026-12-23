@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from jevany.cli import main
 from jevany.data import api_request, load_records, materialize, validate_dataset
 
 
@@ -99,3 +100,56 @@ def test_valid_media_paths_survive_loading_and_materialization(tmp_path):
     assert record["media"] == expected
     assert materialize(record)["media"] == expected
     assert validate_dataset(path)["records"] == 1
+
+
+@pytest.mark.parametrize("field", ["source", "id", "group_id"])
+@pytest.mark.parametrize("value", [None, "", False, 42, [], {}])
+def test_invalid_metadata_identifiers_report_physical_line(tmp_path, field, value):
+    row = {"state": "evidence", "questions": {"q": {"type": "noul", "label": True}},
+           "_meta": {field: value}}
+    path = tmp_path / "records.jsonl"
+    path.write_text("\n" + json.dumps(row) + "\n", encoding="utf-8")
+
+    with pytest.raises(ValueError) as error:
+        load_records(path)
+
+    assert f"{path}:2: _meta.{field} must be a non-empty string" in str(error.value)
+
+
+@pytest.mark.parametrize("field", ["source", "id", "group_id"])
+def test_invalid_metadata_cli_error_identifies_file_line_and_field(tmp_path, capsys, field):
+    row = {"state": "evidence", "questions": {"q": {"type": "noul", "label": True}},
+           "_meta": {field: []}}
+    path = tmp_path / "records.jsonl"
+    path.write_text("\n" + json.dumps(row) + "\n", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as error:
+        main(["data", "validate", str(path)])
+
+    assert error.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert f"{path}:2: _meta.{field} must be a non-empty string" in captured.err
+    assert "Traceback" not in captured.err
+
+
+@pytest.mark.parametrize("metadata", [
+    None, {}, {"source": "tickets"}, {"id": "ticket/7"}, {"group_id": "conversation/2"},
+    {"source": "tickets", "id": "ticket/7", "group_id": "conversation/2",
+     "provenance": {"license": "CC0", "revision": 2}},
+], ids=["omitted", "empty", "source-only", "id-only", "group-only", "complete"])
+def test_metadata_defaults_and_custom_fields_are_preserved(tmp_path, metadata):
+    row = {"state": "evidence", "questions": {"q": {"type": "noul", "label": True}}}
+    if metadata is not None:
+        row["_meta"] = metadata
+    path = tmp_path / "records.jsonl"
+    content = "\n" + json.dumps(row) + "\n"
+    path.write_text(content, encoding="utf-8")
+
+    record = load_records(path, source="fixture")[0]
+
+    expected = {"source": "fixture", "id": "fixture/1", "group_id": "fixture/1", **(metadata or {})}
+    assert {field: record["_meta"][field] for field in expected} == expected
+    assert record["_meta"]["row"] == 1
+    assert validate_dataset(path)["records"] == 1
+    assert path.read_text(encoding="utf-8") == content
