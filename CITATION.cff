@@ -1,11 +1,28 @@
 cff-version: 1.2.0
 title: JevAny
-message: "If you use JevAny, cite this repository and the upstream projects listed in ACKNOWLEDGEMENTS.md."
+message: "If you use JevAny, please cite this repository and the upstream projects listed in ACKNOWLEDGEMENTS.md. Tianxin Wei and Zhining Liu contributed equally."
 type: software
 authors:
   - family-names: Wei
     given-names: Tianxin
+  - family-names: Liu
+    given-names: Zhining
+  - family-names: Sheng
+    given-names: Huanxin
+  - family-names: Bei
+    given-names: Yuanchen
+  - family-names: Lou
+    given-names: Ange
+  - family-names: Ning
+    given-names: Xuying
+  - family-names: Zeng
+    given-names: Shenglai
+  - family-names: Li
+    given-names: Zihao
+  - family-names: Zhao
+    given-names: Yanjun
 repository-code: https://github.com/SimpleJev/JevAny
+url: https://github.com/SimpleJev/JevAny
 license: Apache-2.0
 version: 0.3.0
 date-released: 2026-09-30
