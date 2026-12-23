@@ -468,4 +468,4 @@ If you use JevAny in your research, please cite:
 ```
 
 Tianxin Wei and Zhining Liu contributed equally. Please also cite the upstream
-projects listed in [ACKNOWLEDGEMENTS.md](ACKNOWLEDGEMENTS.md).
+projects listed in [ACKNOWLEDGEMENTS.md](https://simplejev.org/JevAny/docs/ACKNOWLEDGEMENTS.html).
