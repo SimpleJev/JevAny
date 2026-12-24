@@ -166,6 +166,102 @@ def test_paired_bootstrap_nll_uses_returned_probabilities():
     assert result["micro_nll_delta"] == pytest.approx(-math.log(0.8) + math.log(0.5))
 
 
+def _bootstrap_pairs(identities):
+    candidate, reference = [], []
+    for index, identity in enumerate(identities):
+        for question in range(1 + index % 2):
+            common = {
+                "id": identity, "group": identity, "question": f"q{question}",
+                "source": "first" if index < 4 else "second",
+                "task": f"task{question}", "type": "noul", "variant": "clean",
+                "keys": ["false", "true"], "label": (index + question) % 2,
+            }
+            p = 0.2 + 0.1 * index + 0.05 * question
+            q = 0.7 - 0.05 * index + 0.05 * question
+            candidate.append({**common, "p": [p, 1 - p]})
+            reference.append({**common, "p": [q, 1 - q]})
+    return candidate, reference
+
+
+@pytest.mark.parametrize("identities", [
+    pytest.param([-3, 0, 1, 2, 10, 100], id="integers"),
+    pytest.param(["10", "2", "3", "9", "a", "custom/5"], id="strings"),
+    pytest.param([-3, 0, 1, 10, "1", "custom/5"], id="mixed"),
+])
+@pytest.mark.parametrize("metric", ["nll", "ece", "aurc"])
+@pytest.mark.parametrize("aggregation", ["micro", "macro"])
+def test_paired_bootstrap_identifier_types_and_input_order(identities, metric, aggregation):
+    candidate, reference = _bootstrap_pairs(identities)
+    options = {"samples": 40, "seed": 7, "metric": metric, "aggregation": aggregation}
+    expected = paired_bootstrap(
+        *_bootstrap_pairs([f"record/{index}" for index in range(len(identities))]), **options,
+    )
+
+    result = paired_bootstrap(candidate[::2] + candidate[1::2], reference[::-1], **options)
+
+    assert result == expected
+    assert result["groups"] == len(identities)
+
+
+@pytest.mark.parametrize("field,value,message", [
+    ("id", "missing", "identical complete clean examples"),
+    ("label", 1, "labels or option order differ"),
+    ("keys", ["true", "false"], "labels or option order differ"),
+    ("group", "1", "group or task metadata differ"),
+    ("task", "other", "group or task metadata differ"),
+])
+def test_paired_bootstrap_mixed_ids_still_reject_mismatches(field, value, message):
+    candidate, reference = _bootstrap_pairs([1, "1"])
+    reference[0][field] = value
+
+    with pytest.raises(ValueError, match=message):
+        paired_bootstrap(candidate, reference, samples=5)
+
+
+@pytest.mark.parametrize("side", [0, 1])
+def test_paired_bootstrap_mixed_ids_still_reject_duplicates(side):
+    rows = _bootstrap_pairs([1, "1"])
+    rows[side].append(dict(rows[side][0]))
+
+    with pytest.raises(ValueError, match="duplicate paired example"):
+        paired_bootstrap(*rows, samples=5)
+
+
+def test_paired_bootstrap_accepts_saved_custom_integer_and_default_ids(tmp_path):
+    from jevany.benchmark import evaluate_records
+    from jevany.data import load_records
+
+    records = [
+        {"state": f"record {index}", "questions": {"q": {"type": "noul", "label": True}},
+         "_meta": meta}
+        for index, meta in enumerate(({"id": 1, "group_id": 1}, {"id": "1", "group_id": "1"}, {}))
+    ]
+    path = tmp_path / "records.jsonl"
+    path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+    loaded = load_records(path)
+    confidences = {1: 0.9, "1": 0.8, "custom/2": 0.7}
+
+    def predict(record):
+        confidence = confidences[record["_meta"]["id"]]
+        return {"probabilities": {"q": {"false": 1 - confidence, "true": confidence}}, "latency_ms": 1}
+
+    def baseline(record):
+        return {"probabilities": {"q": {"false": 0.5, "true": 0.5}}, "latency_ms": 1}
+
+    evaluate_records(loaded, predict, tmp_path / "candidate")
+    evaluate_records(loaded, baseline, tmp_path / "reference")
+    candidate = json.loads((tmp_path / "candidate/rows.json").read_text())
+    reference = json.loads((tmp_path / "reference/rows.json").read_text())
+
+    result = paired_bootstrap(candidate, reference, samples=40, seed=7, aggregation="micro")
+
+    assert [row["id"] for row in candidate] == [1, "1", "custom/2"]
+    assert result["groups"] == 3
+    assert result["micro_nll_delta"] == pytest.approx(
+        sum(-math.log(p) for p in confidences.values()) / 3 + math.log(0.5),
+    )
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 def test_unknowable_report_pairs_each_question_with_its_control(reverse):
     rows = [

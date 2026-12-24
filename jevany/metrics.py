@@ -247,7 +247,9 @@ def paired_bootstrap(candidate, reference, samples=1000, seed=0, metric="nll", a
     a, b = index(candidate), index(reference)
     if not a or a.keys() != b.keys():
         raise ValueError("paired comparison requires identical complete clean examples")
-    keys = sorted(a)
+    # Custom records may mix integer IDs with generated string IDs.
+    # Preserve the order within each type for reproducible resampling.
+    keys = sorted(a, key=lambda key: (isinstance(key[0], str), *key))
     groups = defaultdict(list)
     for i, key in enumerate(keys):
         row, other = a[key], b[key]
