@@ -335,6 +335,67 @@ def test_evaluation_keeps_original_suite_provenance(tmp_path, monkeypatch, predi
     assert {field: report[field] for field in original_hashes} == original_hashes
 
 
+@pytest.mark.parametrize("filename", [
+    "adapter_model.safetensors", "adapter_model.bin", "head.pt", "adapter_config.json",
+])
+def test_evaluation_keeps_loaded_model_provenance(tmp_path, monkeypatch, filename):
+    original_init, original_predict = Predictor.__init__, Predictor.__call__
+    loaded = {}
+
+    def load(self, *args):
+        original_init(self, *args)
+        artifact = self.run / filename
+        artifact.write_bytes(b"original checkpoint fixture")
+        self.base_loading = {"canonical_base": "fixture", "config": {"revision": "original"}}
+        loaded["sha256"] = digest(artifact)
+
+    def replace_after_loading(self, record):
+        (self.run / filename).write_bytes(b"replacement checkpoint fixture")
+        self.base_loading["config"]["revision"] = "replacement"
+        return original_predict(self, record)
+
+    monkeypatch.setattr(Predictor, "__init__", load)
+    monkeypatch.setattr(Predictor, "__call__", replace_after_loading)
+    root, _, run = make_shards(tmp_path, monkeypatch, count=1, indices=(0,))
+    report = read_json(root / "shard-000" / "report.json")
+
+    assert digest(run / filename) != loaded["sha256"]
+    assert report["checkpoint"] == {
+        "requested": str(run), "resolved": str(run),
+        "artifacts": {filename: loaded["sha256"]},
+    }
+    assert report["base_loading"] == {
+        "canonical_base": "fixture", "config": {"revision": "original"},
+    }
+
+
+def test_merge_rejects_checkpoints_replaced_during_inference(tmp_path, monkeypatch):
+    original_init, original_predict = Predictor.__init__, Predictor.__call__
+    loaded_hashes = []
+
+    def load(self, *args):
+        original_init(self, *args)
+        artifact = self.run / "head.pt"
+        if not artifact.exists():
+            artifact.write_bytes(b"original checkpoint fixture")
+        loaded_hashes.append(digest(artifact))
+
+    def replace_after_loading(self, record):
+        (self.run / "head.pt").write_bytes(b"replacement checkpoint fixture")
+        return original_predict(self, record)
+
+    monkeypatch.setattr(Predictor, "__init__", load)
+    monkeypatch.setattr(Predictor, "__call__", replace_after_loading)
+    root, _, _ = make_shards(tmp_path, monkeypatch, count=2, indices=(0, 1))
+    assert len(set(loaded_hashes)) == 2
+    output = tmp_path / "merged"
+
+    with pytest.raises(ValueError, match="shard provenance differs for checkpoint"):
+        merge(root, output, monkeypatch)
+
+    assert not output.exists()
+
+
 def test_merge_still_requires_all_shards_to_finish(tmp_path, monkeypatch):
     root, _, _ = make_shards(tmp_path, monkeypatch)
     path = root / "shard-002" / "report.json"

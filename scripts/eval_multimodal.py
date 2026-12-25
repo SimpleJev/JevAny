@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import random
+from copy import deepcopy
 from pathlib import Path
 
 from jevany.benchmark import evaluate_records
@@ -135,6 +136,12 @@ def main():
     records = shard
     options = LoadOptions.from_env()
     predictor = LocalPredictor(args.run, args.device, options)
+    # Capture the loaded model before inference can change files or metadata.
+    checkpoint = {
+        "requested": args.run, "resolved": str(predictor.run),
+        "artifacts": checkpoint_artifacts(predictor.run),
+    }
+    base_loading = deepcopy(predictor.base_loading)
     report, _ = evaluate_records(records, predictor, args.out)
     report.update(
         suite=str(args.suite), mode=args.mode,
@@ -143,11 +150,8 @@ def main():
         split_sha256=split_sha256,
         media_files_verified=media_files,
         suite_artifacts_verified=suite_artifacts,
-        checkpoint={
-            "requested": args.run, "resolved": str(predictor.run),
-            "artifacts": checkpoint_artifacts(predictor.run),
-        },
-        base_loading=predictor.base_loading,
+        checkpoint=checkpoint,
+        base_loading=base_loading,
         load_options={
             "dtype": str(options.dtype) if options.dtype else None,
             "merge": options.merge, "attn": options.attn,
