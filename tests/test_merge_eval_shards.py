@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from jevany.benchmark import evaluate_records
+from jevany.checkpoint import LoadOptions
 from jevany.suite import digest, read_json, read_jsonl, write_json, write_jsonl
 from scripts import eval_multimodal, merge_eval_shards
 
@@ -251,6 +252,69 @@ def test_merge_rejects_conflicting_provenance_even_on_empty_shards(
     output = tmp_path / "merged"
 
     with pytest.raises(ValueError, match=f"shard provenance differs for {field}"):
+        merge(root, output, monkeypatch)
+
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("env,overrides", [
+    ({}, {}),
+    ({
+        "JEVANY_DTYPE": "bf16", "JEVANY_MERGE": "0", "JEVANY_ATTN": "eager",
+        "JEVANY_LORA_SCALE": "0.5", "JEVANY_TEMPERATURE": "2",
+        "JEVANY_BASE_LOAD_PATH": "/node-local/private/base",
+        "JEVANY_MERGE_BF16": "1", "JEVANY_COMPILE": "default",
+        "JEVANY_DEVICE_MAP": "auto", "JEVANY_MAX_MEMORY_GIB": "8",
+    }, {
+        "dtype": "torch.bfloat16", "merge": False, "attn": "eager",
+        "lora_scale": 0.5, "temperature": 2.0, "base_load_path_used": True,
+        "merge_bf16": True, "compile_mode": "default",
+        "device_map": "auto", "max_memory_gib": 8.0,
+    }),
+    ({
+        "JEVANY_CUDA_GRAPHS": "1", "JEVANY_CUDA_GRAPH_MAX_TOKENS": "512",
+        "JEVANY_FUSED_KERNELS": "1",
+    }, {"cuda_graphs": True, "cuda_graph_max_tokens": 512, "fused_kernels": True}),
+], ids=["defaults", "dtype-compile-placement", "graphs-fused-kernels"])
+def test_evaluation_and_merge_preserve_loading_options(tmp_path, monkeypatch, env, overrides):
+    options = LoadOptions.from_env(env)
+    monkeypatch.setattr(LoadOptions, "from_env", lambda: options)
+    root, _, _ = make_shards(tmp_path, monkeypatch)
+    expected = {
+        "dtype": None, "merge": True, "attn": None,
+        "lora_scale": 1.0, "temperature": None, "base_load_path_used": False,
+        "merge_bf16": False, "compile_mode": None,
+        "device_map": None, "max_memory_gib": None,
+        "cuda_graphs": False, "cuda_graph_max_tokens": 2048, "fused_kernels": False,
+        **overrides,
+    }
+
+    for shard in root.iterdir():
+        assert read_json(shard / "report.json")["load_options"] == expected
+    output = tmp_path / "merged"
+    merge(root, output, monkeypatch)
+    assert read_json(output / "report.json")["load_options"] == expected
+
+
+@pytest.mark.parametrize("left,right", [
+    ({}, {"merge_bf16": True}),
+    ({}, {"compile_mode": "default"}),
+    ({}, {"device_map": "auto"}),
+    ({"device_map": "auto", "max_memory_gib": 8},
+     {"device_map": "auto", "max_memory_gib": 16}),
+    ({}, {"cuda_graphs": True}),
+    ({"cuda_graphs": True, "cuda_graph_max_tokens": 512},
+     {"cuda_graphs": True, "cuda_graph_max_tokens": 1024}),
+    ({}, {"fused_kernels": True}),
+], ids=["merge-bf16", "compile", "placement", "memory-budget", "graphs", "graph-limit", "fused-kernels"])
+@pytest.mark.parametrize("count", [1, 2], ids=["empty-second-shard", "nonempty-shards"])
+def test_merge_rejects_different_loading_options(tmp_path, monkeypatch, left, right, count):
+    options = iter((LoadOptions(**left), LoadOptions(**right)))
+    monkeypatch.setattr(LoadOptions, "from_env", lambda: next(options))
+    root, _, _ = make_shards(tmp_path, monkeypatch, count=count, indices=(0, 1))
+    output = tmp_path / "merged"
+
+    with pytest.raises(ValueError, match="shard provenance differs for load_options"):
         merge(root, output, monkeypatch)
 
     assert not output.exists()

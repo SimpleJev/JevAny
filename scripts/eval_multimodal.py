@@ -157,6 +157,10 @@ def main():
             "merge": options.merge, "attn": options.attn,
             "lora_scale": options.lora_scale, "temperature": options.temperature,
             "base_load_path_used": bool(options.base_load_path),
+            "merge_bf16": options.merge_bf16, "compile_mode": options.compile_mode,
+            "device_map": options.device_map, "max_memory_gib": options.max_memory_gib,
+            "cuda_graphs": options.cuda_graphs, "cuda_graph_max_tokens": options.cuda_graph_max_tokens,
+            "fused_kernels": options.fused_kernels,
         },
         ablation=provenance,
     )
