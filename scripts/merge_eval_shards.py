@@ -27,7 +27,7 @@ def main():
         raise ValueError(f"incomplete shard set: found {len(shards)}, expected {expected}")
     provenance_fields = (
         "suite", "mode", "suite_manifest_sha256", "split_sha256",
-        "checkpoint", "base_loading", "load_options", "ablation", "calibration",
+        "checkpoint", "base_loading", "load_options", "media_budget", "ablation", "calibration",
         "suite_artifacts_verified",
     )
     for field in provenance_fields:
@@ -91,6 +91,7 @@ def main():
         checkpoint=reports[0].get("checkpoint"),
         base_loading=reports[0].get("base_loading"),
         load_options=reports[0].get("load_options"),
+        media_budget=reports[0].get("media_budget"),
         ablation=reports[0].get("ablation"),
         calibration=calibration,
         media_files_verified=reports[0].get("media_files_verified"),

@@ -9,7 +9,7 @@ import pytest
 from jevany.benchmark import evaluate_records
 from jevany.checkpoint import LoadOptions
 from jevany.suite import digest, read_json, read_jsonl, write_json, write_jsonl
-from scripts import eval_multimodal, merge_eval_shards
+from scripts import eval_multimodal, merge_eval_shards, report_multimodal_eval
 
 
 class Predictor:
@@ -46,13 +46,14 @@ def make_records(count):
     ]
 
 
-def make_shards(tmp_path, monkeypatch, count=2, indices=(0, 1, 2), *, records=None):
+def make_shards(tmp_path, monkeypatch, count=2, indices=(0, 1, 2), *, records=None, media_budgets=None):
     records = make_records(count) if records is None else records
     suite = tmp_path / "suite"
     suite.mkdir()
     split = suite / "development.jsonl"
     write_jsonl(split, records)
     write_json(suite / "manifest.json", {
+        "name": "fixture",
         "files": {split.name: {"sha256": digest(split), "records": len(records)}},
     })
     run = tmp_path / "checkpoint"
@@ -60,6 +61,12 @@ def make_shards(tmp_path, monkeypatch, count=2, indices=(0, 1, 2), *, records=No
     root = tmp_path / "shards"
     monkeypatch.setattr(eval_multimodal, "LocalPredictor", Predictor)
     for directory_index, shard_index in enumerate(indices):
+        if media_budgets is not None:
+            budget = media_budgets[directory_index]
+            if budget is None:
+                monkeypatch.delenv("JEVANY_MEDIA", raising=False)
+            else:
+                monkeypatch.setenv("JEVANY_MEDIA", budget)
         monkeypatch.setattr(sys, "argv", [
             "eval_multimodal.py", "--run", str(run), "--suite", str(suite),
             "--out", str(root / f"shard-{directory_index:03d}"), "--device", "cpu",
@@ -294,6 +301,109 @@ def test_evaluation_and_merge_preserve_loading_options(tmp_path, monkeypatch, en
     output = tmp_path / "merged"
     merge(root, output, monkeypatch)
     assert read_json(output / "report.json")["load_options"] == expected
+
+
+@pytest.mark.parametrize("budgets,expected", [
+    ((None, "capped", " CAPPED "), "capped"),
+    (("full", " FULL ", "full"), "full"),
+])
+def test_evaluation_and_merge_preserve_media_budget(tmp_path, monkeypatch, budgets, expected):
+    root, _, _ = make_shards(tmp_path, monkeypatch, media_budgets=budgets)
+    for shard in root.iterdir():
+        assert read_json(shard / "report.json")["media_budget"] == expected
+
+    output = tmp_path / "merged"
+    merge(root, output, monkeypatch)
+    assert read_json(output / "report.json")["media_budget"] == expected
+
+
+@pytest.mark.parametrize("count", [1, 2], ids=["empty-second-shard", "nonempty-shards"])
+def test_merge_rejects_different_media_budgets(tmp_path, monkeypatch, count):
+    root, _, _ = make_shards(
+        tmp_path, monkeypatch, count=count, indices=(0, 1), media_budgets=("capped", "full"),
+    )
+    output = tmp_path / "merged"
+    with pytest.raises(ValueError, match="shard provenance differs for media_budget"):
+        merge(root, output, monkeypatch)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("missing_indices", [(0,), (2,), (0, 1, 2)])
+def test_merge_handles_legacy_media_provenance(tmp_path, monkeypatch, missing_indices):
+    root, _, _ = make_shards(tmp_path, monkeypatch, media_budgets=(None, None, None))
+    for index in missing_indices:
+        path = root / f"shard-{index:03d}" / "report.json"
+        report = read_json(path)
+        report.pop("media_budget", None)
+        write_json(path, report)
+    output = tmp_path / "merged"
+    if len(missing_indices) == 3:
+        merge(root, output, monkeypatch)
+        assert read_json(output / "report.json")["media_budget"] is None
+    else:
+        with pytest.raises(ValueError, match="shard provenance differs for media_budget"):
+            merge(root, output, monkeypatch)
+        assert not output.exists()
+
+
+@pytest.mark.parametrize("budget", ["", "invalid"])
+def test_evaluation_rejects_invalid_media_budget_before_loading(tmp_path, monkeypatch, budget):
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("predictor loaded with an invalid media budget")
+
+    monkeypatch.setattr(Predictor, "__init__", forbidden)
+    monkeypatch.setenv("JEVANY_MEDIA", budget)
+    with pytest.raises(ValueError, match="JEVANY_MEDIA must be one of capped, full"):
+        make_shards(tmp_path, monkeypatch)
+    assert not (tmp_path / "shards").exists()
+
+
+def make_ablation_reports(tmp_path, monkeypatch, budget):
+    root, _, _ = make_shards(tmp_path, monkeypatch, indices=(0,), media_budgets=(budget,))
+    report = read_json(root / "shard-000" / "report.json")
+    rows = read_json(root / "shard-000" / "rows.json")
+    for mode in ("full", "blank", "shuffled"):
+        (tmp_path / mode).mkdir()
+        mode_report = {**report, "mode": mode, "ablation": {"mode": mode}}
+        if budget is None:
+            mode_report.pop("media_budget", None)
+        write_json(tmp_path / mode / "report.json", mode_report)
+        write_json(tmp_path / mode / "rows.json", rows)
+
+
+def report_ablations(tmp_path, monkeypatch):
+    output = tmp_path / "comparison.json"
+    monkeypatch.setattr(sys, "argv", [
+        "report_multimodal_eval.py", "--suite", str(tmp_path / "suite"),
+        "--full", str(tmp_path / "full"), "--blank", str(tmp_path / "blank"),
+        "--shuffled", str(tmp_path / "shuffled"), "--samples", "10", "--out", str(output),
+    ])
+    report_multimodal_eval.main()
+    return read_json(output)
+
+
+@pytest.mark.parametrize("budget", ["capped", "full", None], ids=["capped", "full", "legacy"])
+def test_ablation_report_preserves_media_budget(tmp_path, monkeypatch, budget):
+    make_ablation_reports(tmp_path, monkeypatch, budget)
+    report = report_ablations(tmp_path, monkeypatch)
+    assert report["evaluation"]["media_budget"] == budget
+
+
+@pytest.mark.parametrize("mode", ["full", "blank", "shuffled"])
+@pytest.mark.parametrize("budget", ["full", None], ids=["different-budget", "legacy"])
+def test_ablation_report_rejects_mixed_media_budgets(tmp_path, monkeypatch, mode, budget):
+    make_ablation_reports(tmp_path, monkeypatch, "capped")
+    path = tmp_path / mode / "report.json"
+    report = read_json(path)
+    if budget is None:
+        report.pop("media_budget", None)
+    else:
+        report["media_budget"] = budget
+    write_json(path, report)
+
+    with pytest.raises(ValueError, match="full and ablation provenance differs for media_budget"):
+        report_ablations(tmp_path, monkeypatch)
+    assert not (tmp_path / "comparison.json").exists()
 
 
 @pytest.mark.parametrize("left,right", [

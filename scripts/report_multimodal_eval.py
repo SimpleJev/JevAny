@@ -63,7 +63,7 @@ def main():
     rows = {mode: value[1] for mode, value in loaded.items()}
     for field in (
         "suite_manifest_sha256", "split_sha256", "checkpoint", "base_loading",
-        "load_options", "calibration", "media_files_verified", "suite_artifacts_verified",
+        "load_options", "media_budget", "calibration", "media_files_verified", "suite_artifacts_verified",
     ):
         if any(reports[mode].get(field) != reports["full"].get(field) for mode in ("blank", "shuffled")):
             raise ValueError(f"full and ablation provenance differs for {field}")
@@ -134,6 +134,7 @@ def main():
             "checkpoint_artifacts": reports["full"]["checkpoint"]["artifacts"],
             "base_loading": reports["full"]["base_loading"],
             "load_options": reports["full"]["load_options"],
+            "media_budget": reports["full"].get("media_budget"),
             "calibration": reports["full"]["calibration"],
             "controls": {mode: reports[mode]["ablation"] for mode in ("full", "blank", "shuffled")},
             "release_equivalence": {

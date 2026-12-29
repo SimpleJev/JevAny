@@ -9,6 +9,7 @@ from pathlib import Path
 
 from jevany.benchmark import evaluate_records
 from jevany.checkpoint import LoadOptions
+from jevany.inference import media_budget
 from jevany.predictors import LocalPredictor
 from jevany.suite import digest, load_split, read_json
 
@@ -135,6 +136,7 @@ def main():
             shard.append(record)
     records = shard
     options = LoadOptions.from_env()
+    budget = media_budget()
     predictor = LocalPredictor(args.run, args.device, options)
     # Capture the loaded model before inference can change files or metadata.
     checkpoint = {
@@ -152,6 +154,7 @@ def main():
         suite_artifacts_verified=suite_artifacts,
         checkpoint=checkpoint,
         base_loading=base_loading,
+        media_budget=budget,
         load_options={
             "dtype": str(options.dtype) if options.dtype else None,
             "merge": options.merge, "attn": options.attn,
