@@ -8,7 +8,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from jevany.benchmark import evaluate_records
-from jevany.checkpoint import LoadOptions
+from jevany.checkpoint import LoadOptions, load_options_provenance
 from jevany.inference import media_budget
 from jevany.predictors import LocalPredictor
 from jevany.suite import digest, load_split, read_json
@@ -155,16 +155,7 @@ def main():
         checkpoint=checkpoint,
         base_loading=base_loading,
         media_budget=budget,
-        load_options={
-            "dtype": str(options.dtype) if options.dtype else None,
-            "merge": options.merge, "attn": options.attn,
-            "lora_scale": options.lora_scale, "temperature": options.temperature,
-            "base_load_path_used": bool(options.base_load_path),
-            "merge_bf16": options.merge_bf16, "compile_mode": options.compile_mode,
-            "device_map": options.device_map, "max_memory_gib": options.max_memory_gib,
-            "cuda_graphs": options.cuda_graphs, "cuda_graph_max_tokens": options.cuda_graph_max_tokens,
-            "fused_kernels": options.fused_kernels,
-        },
+        load_options=load_options_provenance(options),
         ablation=provenance,
     )
     from jevany.suite import write_json

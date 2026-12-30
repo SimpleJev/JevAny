@@ -15,8 +15,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from jevany.checkpoint import LoadOptions, load_options_from_args
+from jevany.checkpoint import LoadOptions, load_options_from_args, load_options_provenance
 from jevany.device import sync
+from jevany.inference import media_budget
 from jevany.predictors import LocalPredictor
 from jevany.readout import add_readout_arguments, letter_options_from_args
 from jevany.suite import digest, load_split, record_digest
@@ -133,6 +134,7 @@ def main(argv=None):
     if len(set(identities)) != len(identities):
         parser.error("latency panel contains duplicate record IDs")
     options = load_options_from_args(args) or LoadOptions.from_env()
+    budget = media_budget()
     if letter_options is None:
         predictor = LocalPredictor(args.run, args.device, options, max_packed=args.max_packed,
                                    exact_kernels=not args.serving_kernels)
@@ -151,6 +153,7 @@ def main(argv=None):
         split_sha256=split_hash,
         panel_id_sha256=record_digest(identities), panel_ids=identities,
         modality=args.modality,
+        media_budget=budget,
         timing={
             "forward": ("predictor-reported model path; boundaries differ by readout and are not cross-readout "
                         "comparable"),
@@ -171,13 +174,8 @@ def main(argv=None):
             "mem_efficient_sdp": torch.backends.cuda.mem_efficient_sdp_enabled(),
         },
         load_options={
+            **load_options_provenance(options),
             "dtype": str(options.dtype) if options.dtype else "checkpoint",
-            "merge": options.merge, "attn": options.attn,
-            "lora_scale": options.lora_scale, "temperature": options.temperature,
-            "merge_bf16": options.merge_bf16, "compile_mode": options.compile_mode,
-            "device_map": options.device_map, "max_memory_gib": options.max_memory_gib,
-            "cuda_graph_max_tokens": options.cuda_graph_max_tokens,
-            "fused_kernels": options.fused_kernels,
         },
         readout=args.readout,
         letter_readout=(dict(predictor.provenance) if letter_options is not None else None),

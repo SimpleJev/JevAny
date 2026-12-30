@@ -20,9 +20,10 @@ from pathlib import Path
 import numpy as np
 
 from jevany.api import question_keys, validate_distribution, with_date_facts
-from jevany.checkpoint import LoadOptions
+from jevany.checkpoint import LoadOptions, load_options_provenance
 from jevany.data import api_request, load_records
 from jevany.device import default_device
+from jevany.inference import media_budget
 from jevany.metrics import EPSILON, grouped_metrics, metrics, unknowable_report
 from jevany.model import ContextLengthError
 from jevany.predictors import LocalPredictor, RemotePredictor
@@ -220,6 +221,8 @@ def main(argv=None, prog=None):
         heldout = read_manifest(a.suite).get("holdout_sources", []); source_hash = digest(Path(a.suite) / "manifest.json")
     if a.date_facts:
         records = [{**r, "state": with_date_facts(r["state"])} for r in records]
+    options = LoadOptions.from_env() if not a.remote else None
+    budget = media_budget() if not a.remote else None
     if a.remote:
         predictor = RemotePredictor(a.remote, a.remote_model, os.environ.get("JEVANY_REMOTE_API_KEY", "local"))
     elif choice_options is not None:
@@ -227,13 +230,13 @@ def main(argv=None, prog=None):
         predictor = LetterReadoutPredictor(
             checkpoint=a.run,
             device=a.device,
-            options=LoadOptions.from_env(),
+            options=options,
             temperature=choice_options.temperature,
             native_weight=choice_options.native_weight,
             max_tokens=choice_options.max_tokens,
         )
     else:
-        predictor = LocalPredictor(a.run, a.device, LoadOptions.from_env())
+        predictor = LocalPredictor(a.run, a.device, options)
     report, _ = evaluate_records(records, predictor, a.out, heldout_sources=tuple(heldout), skip_overlong=bool(a.data))
     native_temperature = (getattr(predictor.native_model, "temperature", None)
                           if choice_options is not None and predictor.native_weight else None)
@@ -244,7 +247,8 @@ def main(argv=None, prog=None):
                   base_loading=getattr(predictor, "base_loading", None),
                   remote={"base_url": a.remote, "requested_model": a.remote_model, "served_model": predictor.served_model} if a.remote else None)
     if not a.remote:
-        report["readout"] = normalize_readout(a.readout)
+        report.update(readout=normalize_readout(a.readout), media_budget=budget,
+                      load_options=load_options_provenance(options))
     if choice_options is not None:
         choice_readout = dict(predictor.provenance)
         if native_temperature is not None:

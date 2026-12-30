@@ -116,3 +116,28 @@ def test_output_created_during_model_loading_is_not_overwritten(tmp_path, labell
         ])
     assert report.read_text(encoding="utf-8") == "another evaluation"
     assert list(output.iterdir()) == [report]
+
+
+def test_remote_report_ignores_local_loading_and_media_settings(tmp_path, labelled_data, monkeypatch):
+    for name in ("JEVANY_DTYPE", "JEVANY_MEDIA", "JEVANY_CUDA_GRAPH_MAX_TOKENS"):
+        monkeypatch.setenv(name, "invalid")
+
+    class Predictor:
+        served_model = "remote-fixture"
+
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def __call__(self, record):
+            return {"probabilities": {"q": {"false": 0.2, "true": 0.8}}, "latency_ms": 1}
+
+    monkeypatch.setattr(benchmark, "RemotePredictor", Predictor)
+    output = tmp_path / "evaluation"
+    benchmark.main([
+        "--remote", "http://localhost:8008", "--data", str(labelled_data),
+        "--out", str(output), "--device", "cpu",
+    ])
+    report = json.loads((output / "report.json").read_text(encoding="utf-8"))
+    assert report["remote"]["served_model"] == "remote-fixture"
+    assert "load_options" not in report
+    assert "media_budget" not in report

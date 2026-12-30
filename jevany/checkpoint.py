@@ -15,7 +15,7 @@ import math
 import os
 import re
 from importlib import metadata as importlib_metadata
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Mapping
 
@@ -220,6 +220,14 @@ class LoadOptions:
                    cuda_graphs=env.get("JEVANY_CUDA_GRAPHS", "0") == "1",
                    cuda_graph_max_tokens=int(env.get("JEVANY_CUDA_GRAPH_MAX_TOKENS", "2048")),
                    fused_kernels=env.get("JEVANY_FUSED_KERNELS", "0") == "1")
+
+
+def load_options_provenance(options: LoadOptions) -> dict[str, object]:
+    """JSON-ready loading settings for reports, without exposing node-local paths."""
+    values = asdict(options)
+    values["dtype"] = str(options.dtype) if options.dtype is not None else None
+    values["base_load_path_used"] = bool(values.pop("base_load_path"))
+    return values
 
 
 def load_options_from_args(args: argparse.Namespace, env: Mapping[str, str] = os.environ) -> LoadOptions | None:
