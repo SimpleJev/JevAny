@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from jevany import benchmark, letter_predictor
+from jevany.checkpoint import LoadOptions
 from jevany.data import load_records
 from jevany.suite import digest, read_json, write_json, write_jsonl
 from scripts import benchmark_latency
@@ -92,13 +93,12 @@ def test_reports_preserve_all_loading_options(local_report, monkeypatch, configu
     elif local_report.kind == "latency":
         expected["dtype"] = "checkpoint"
 
+    expected_options = LoadOptions.from_env()
     report = local_report.run()
 
-    assert len(local_report.loaded) == 1
+    assert local_report.loaded == [expected_options]
     assert report["load_options"] == expected
     assert "base_load_path" not in report["load_options"]
-    assert local_report.loaded[0].merge == expected["merge"]
-    assert bool(local_report.loaded[0].base_load_path) == expected["base_load_path_used"]
 
 
 @pytest.mark.parametrize("budget,expected", [
@@ -128,7 +128,9 @@ def test_reports_preserve_requested_acceleration(local_report, monkeypatch):
     monkeypatch.setenv("JEVANY_CUDA_GRAPHS", "1")
     monkeypatch.setenv("JEVANY_CUDA_GRAPH_MAX_TOKENS", "512")
     monkeypatch.setenv("JEVANY_FUSED_KERNELS", "1")
+    expected_options = LoadOptions.from_env()
     report = local_report.run()
+    assert local_report.loaded == [expected_options]
     assert report["load_options"]["cuda_graphs"] is True
     assert report["load_options"]["cuda_graph_max_tokens"] == 512
     assert report["load_options"]["fused_kernels"] is True
