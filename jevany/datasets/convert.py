@@ -4,6 +4,7 @@ import ast
 import json
 from pathlib import Path
 
+from jevany.api import _json_object
 from jevany.data import materialize
 from jevany.suite import SPLITS, digest, semantic_hash, validate_training, write_json, write_jsonl
 
@@ -110,7 +111,7 @@ def convert_jsonl(
             if not line.strip():
                 continue
             try:
-                row = json.loads(line)
+                row = json.loads(line, object_pairs_hook=_json_object)
                 if not isinstance(row, dict):
                     raise ValueError("each row must be an object")
                 question = row.get("question")

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .api import _json_object
 from .data import EVAL_ONLY, _dataset_summary, materialize, resolve_media
 
 ENCODING = "utf-8"
@@ -58,7 +59,7 @@ def read_jsonl(path: str | Path, *, resolve_media_paths: bool = False) -> list[A
             if not line.strip():
                 continue
             try:
-                record = json.loads(line)
+                record = json.loads(line, object_pairs_hook=_json_object)
                 if resolve_media_paths:
                     if not isinstance(record, dict):
                         raise ValueError("a record must be an object")

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from pydantic import TypeAdapter
 
-from .api import MAX_OPTIONS, MediaList, SystemOneRequest, to_record
+from .api import MAX_OPTIONS, MediaList, SystemOneRequest, _json_object, to_record
 
 _MEDIA_LIST = TypeAdapter(MediaList)
 
@@ -118,7 +118,7 @@ def load_records(path: str | Path, source: str = "custom") -> list[dict]:
             if not line.strip():
                 continue
             try:
-                record = json.loads(line)
+                record = json.loads(line, object_pairs_hook=_json_object)
                 if not isinstance(record, dict) or "state" not in record or not isinstance(record.get("questions"), dict) or not record["questions"]:
                     raise ValueError("a record needs a state and non-empty questions")
                 for question_id, question in record["questions"].items():
