@@ -8,7 +8,7 @@ import urllib.request
 from typing import Any
 from urllib.parse import urlparse
 
-from .api import JSONContent, Media, Question, SystemOneRequest, validate_response
+from .api import JSONContent, Media, Question, SystemOneRequest, _json_object, validate_response
 
 DETAIL_LIMIT = 400
 # A rejected request can be answered with a long page by a gateway in front of the
@@ -134,11 +134,13 @@ def _urlopen(request: urllib.request.Request, timeout: float):
 def _open_json(http_request: urllib.request.Request, timeout: float) -> Any:
     try:
         with _urlopen(http_request, timeout=timeout) as response:
-            return json.loads(response.read())
+            body = response.read()
     except urllib.error.HTTPError as error:
         raise DecisionHTTPError(error, _response_body(error)) from error
-    except json.JSONDecodeError as error:
-        raise ValueError(f"{http_request.full_url} did not return JSON: {error}") from error
+    try:
+        return json.loads(body, object_pairs_hook=_json_object)
+    except ValueError as error:
+        raise ValueError(f"{http_request.full_url} did not return valid JSON: {error}") from error
 
 
 class DecisionClient:
